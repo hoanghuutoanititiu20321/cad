@@ -11,16 +11,32 @@ import {
 } from "./math";
 import { MM_TO_PT } from "./pdf";
 import type {
+  FabricMaterialCode,
   NestedGradingResult,
   PatternPiece,
   Point2D,
   SizeCode,
 } from "./types";
+import { getPieceMaterialCode, metersToYards } from "./units";
 
 export type RotationPolicy =
   | "smart-fit"
+  | "each-size-one-way"
   | "two-way-180"
   | "nap-one-way";
+
+export interface PieceMarkerConfig {
+  /** Include piece in marker ("Add Piece" in Gerber Model Editor) */
+  enabled: boolean;
+  /** Material / Fabric grouping code (C = Self, L = Lining, T = Interfacing, P = Contrast/Rib) */
+  materialCode: FabricMaterialCode;
+  /** Mirror left/right pairs across X axis when cutQuantity >= 2 (Flip / Đối xứng) */
+  flipPair: boolean;
+  /** Warp / X shrinkage compensation in percent (e.g. +2.0 scales length by 1.02) */
+  shrinkXPct: number;
+  /** Weft / Y shrinkage compensation in percent (e.g. +1.5 scales width by 1.015) */
+  shrinkYPct: number;
+}
 
 export interface MarkerSettings {
   /** Total fabric roll width in cm (e.g. 150 cm) */
@@ -35,6 +51,10 @@ export interface MarkerSettings {
   fabricPlies: number;
   /** Allowed grain rotation & anti-overflow policy */
   rotationPolicy: RotationPolicy;
+  /** Filter marker to a specific fabric material group ("C" | "L" | "T" | "P") or "ALL" */
+  materialFilter?: FabricMaterialCode | "ALL";
+  /** Per-piece Gerber Model declaration overrides (Add Piece, Flip, Material, Shrink X/Y) */
+  pieceConfigs?: Record<string, PieceMarkerConfig>;
 }
 
 export interface PlacedMarkerPiece {
@@ -43,11 +63,14 @@ export interface PlacedMarkerPiece {
   code: string;
   name: string;
   englishName: string;
+  materialCode: FabricMaterialCode;
   size: SizeCode;
   color: string;
   instanceIndex: number;
   /** Extra rotation applied relative to primary grainline (0, 90, 180, 270) */
   rotationDeg: number;
+  /** True when this copy was mirrored (Flip X) for symmetrical left/right pairs */
+  flippedX?: boolean;
   /** Cut contours in Marker Space (mm): X = along length [0..markerLengthMm], Y = across width [selvedgeMm..fabricWidthMm-selvedgeMm] */
   cutPolygons: Point2D[][];
   sewPolygons: Point2D[][];
@@ -71,6 +94,8 @@ export interface MarkerNestingResult {
   selvedgeMm: number;
   usableWidthMm: number;
   markerLengthMm: number;
+  /** Marker length in yards (1 yd = 0.9144 m) */
+  markerLengthYards: number;
   totalPieceAreaMm2: number;
   usableMarkerAreaMm2: number;
   /** True fabric utilization percentage (0..100) */
@@ -80,8 +105,14 @@ export interface MarkerNestingResult {
   totalGarmentsCut: number;
   /** Fabric length per single garment in meters */
   metersPerGarment: number;
+  /** Fabric length per single garment in yards */
+  yardsPerGarment: number;
   /** Total fabric roll length required for all plies (+2cm end-loss per ply) in meters */
   totalFabricMeters: number;
+  /** Total fabric roll length required for all plies in yards */
+  totalFabricYards: number;
+  /** Active fabric material filter used for this marker */
+  materialFilter: FabricMaterialCode | "ALL";
   /** Notes explaining smart cross-grain rotation or auto-seam splitting applied to prevent overflow */
   optimizationNotes: string[];
   warnings: string[];
@@ -292,19 +323,34 @@ function buildOrientationBitmask(
   piece: PatternPiece,
   extraRotDeg: number,
   cellMm: number,
-  bufferMm: number
+  bufferMm: number,
+  flipX = false,
+  shrinkXPct = 0,
+  shrinkYPct = 0
 ): CandidateOrientation {
   const gDx = piece.grainline.end.x - piece.grainline.start.x;
   const gDy = piece.grainline.end.y - piece.grainline.start.y;
   const baseAlignRad = -Math.atan2(gDy, gDx);
   const totalRad = baseAlignRad + (extraRotDeg * Math.PI) / 180;
+  const scaleX = Math.max(0.85, Math.min(1.25, 1 + shrinkXPct / 100));
+  const scaleY = Math.max(0.85, Math.min(1.25, 1 + shrinkYPct / 100));
 
-  const rawCutPolys = piece.cutPaths.map((cp) =>
-    samplePathPoints(cp, 3).map((p) => rotatePoint(p, totalRad))
-  );
-  const rawSewPolys = piece.sewPaths.map((sp) =>
-    samplePathPoints(sp, 4).map((p) => rotatePoint(p, totalRad))
-  );
+  const transformPt = (p: Point2D): Point2D => {
+    const r = rotatePoint(p, totalRad);
+    return {
+      x: r.x * scaleX,
+      y: (flipX ? -r.y : r.y) * scaleY,
+    };
+  };
+
+  const rawCutPolys = piece.cutPaths.map((cp) => {
+    const pts = samplePathPoints(cp, 3).map(transformPt);
+    return flipX ? pts.reverse() : pts;
+  });
+  const rawSewPolys = piece.sewPaths.map((sp) => {
+    const pts = samplePathPoints(sp, 4).map(transformPt);
+    return flipX ? pts.reverse() : pts;
+  });
 
   const allCutPts = rawCutPolys.flat();
   const bbox = computeBoundingBoxFromPoints(allCutPts);
@@ -320,17 +366,17 @@ function buildOrientationBitmask(
   );
 
   const grainStartZero = translatePoint(
-    rotatePoint(piece.grainline.start, totalRad),
+    transformPt(piece.grainline.start),
     shiftX,
     shiftY
   );
   const grainEndZero = translatePoint(
-    rotatePoint(piece.grainline.end, totalRad),
+    transformPt(piece.grainline.end),
     shiftX,
     shiftY
   );
   const labelZero = translatePoint(
-    rotatePoint(piece.labelAnchor, totalRad),
+    transformPt(piece.labelAnchor),
     shiftX,
     shiftY
   );
@@ -428,13 +474,32 @@ export function generateMarkerNesting(
   const usableWidthMm = roundMm(Math.max(400, fabricWidthMm - selvedgeMm * 2));
   const bufferMm = Math.max(0, settings.pieceBufferMm);
 
+  const materialFilter: FabricMaterialCode | "ALL" =
+    settings.materialFilter ?? "ALL";
+
   interface PendingItem {
     uid: string;
     piece: PatternPiece;
+    materialCode: FabricMaterialCode;
     size: SizeCode;
     color: string;
     instanceIndex: number;
+    flippedX: boolean;
+    shrinkXPct: number;
+    shrinkYPct: number;
   }
+
+  const resolvePieceCfg = (piece: PatternPiece): PieceMarkerConfig => {
+    const custom = settings.pieceConfigs?.[piece.id];
+    if (custom) return custom;
+    return {
+      enabled: true,
+      materialCode: getPieceMaterialCode(piece),
+      flipPair: piece.cutQuantity >= 2 && piece.cutQuantity % 2 === 0,
+      shrinkXPct: 0,
+      shrinkYPct: 0,
+    };
+  };
 
   const rawItems: PendingItem[] = [];
   let garmentsPerLay = 0;
@@ -446,13 +511,23 @@ export function generateMarkerNesting(
 
     for (let g = 0; g < ratioQty; g++) {
       for (const piece of entry.geometry.pieces) {
+        const cfg = resolvePieceCfg(piece);
+        if (!cfg.enabled) continue;
+        if (materialFilter !== "ALL" && cfg.materialCode !== materialFilter) {
+          continue;
+        }
         for (let q = 0; q < piece.cutQuantity; q++) {
+          const flippedX = cfg.flipPair && q % 2 === 1;
           rawItems.push({
             uid: `${piece.code}-${entry.size}-${g + 1}-${q + 1}`,
             piece,
+            materialCode: cfg.materialCode,
             size: entry.size,
             color: entry.color,
             instanceIndex: g * piece.cutQuantity + q + 1,
+            flippedX,
+            shrinkXPct: cfg.shrinkXPct,
+            shrinkYPct: cfg.shrinkYPct,
           });
         }
       }
@@ -460,44 +535,81 @@ export function generateMarkerNesting(
   }
 
   if (rawItems.length === 0) {
-    const base =
-      grading.entries.find((e) => e.size === grading.baseSize) ??
-      grading.entries[0];
-    garmentsPerLay = 1;
-    for (const piece of base.geometry.pieces) {
-      for (let q = 0; q < piece.cutQuantity; q++) {
-        rawItems.push({
-          uid: `${piece.code}-${base.size}-1-${q + 1}`,
-          piece,
-          size: base.size,
-          color: base.color,
-          instanceIndex: q + 1,
-        });
-      }
-    }
+    return {
+      placedPieces: [],
+      fabricWidthMm,
+      selvedgeMm,
+      usableWidthMm,
+      markerLengthMm: 200,
+      markerLengthYards: roundCm(metersToYards(0.2), 2),
+      totalPieceAreaMm2: 0,
+      usableMarkerAreaMm2: 200 * usableWidthMm,
+      efficiencyPct: 0,
+      wastePct: 100,
+      garmentsPerLay: Math.max(1, garmentsPerLay),
+      totalGarmentsCut: Math.max(1, garmentsPerLay) * Math.max(1, settings.fabricPlies || 1),
+      metersPerGarment: 0,
+      yardsPerGarment: 0,
+      totalFabricMeters: 0,
+      totalFabricYards: 0,
+      materialFilter,
+      optimizationNotes: [],
+      warnings: [
+        materialFilter === "ALL"
+          ? "Chưa có mảnh rập nào được bật (Add Piece) để giác sơ đồ."
+          : `Nhóm vải (${materialFilter}) chưa có mảnh rập nào được gán.`,
+      ],
+    };
   }
 
   const orientCache = new Map<string, CandidateOrientation>();
-  const getOrientation = (piece: PatternPiece, size: SizeCode, rot: number) => {
-    const key = `${piece.id}:${size}:${rot}`;
+  const getOrientation = (
+    piece: PatternPiece,
+    size: SizeCode,
+    rot: number,
+    flipX: boolean,
+    shrinkXPct: number,
+    shrinkYPct: number
+  ) => {
+    const key = `${piece.id}:${size}:${rot}:${flipX ? 1 : 0}:${shrinkXPct}:${shrinkYPct}`;
     let cached = orientCache.get(key);
     if (!cached) {
-      cached = buildOrientationBitmask(piece, rot, cellMm, bufferMm);
+      cached = buildOrientationBitmask(
+        piece,
+        rot,
+        cellMm,
+        bufferMm,
+        flipX,
+        shrinkXPct,
+        shrinkYPct
+      );
       orientCache.set(key, cached);
     }
     return cached;
   };
 
-  // Pre-process items: check if any piece is physically larger than usableWidthMm in ALL 4 cardinal orientations
-  // (e.g. a 360° 1-piece full-circle skirt of 164cm × 164cm on a 147cm usable roll).
-  // If so, recursively split along symmetry axis (+10mm seam allowance) until every piece fits cleanly inside the roll!
+  // Pre-process items: split oversized pieces (> usableWidthMm in ALL 4 orientations) cleanly along symmetry axis
   const items: PendingItem[] = [];
   let didAutoSplit = false;
   let didCrossGrain = false;
 
   const ensureFitsRoll = (pending: PendingItem, depth = 0): PendingItem[] => {
-    const probe0 = getOrientation(pending.piece, pending.size, 0);
-    const probe90 = getOrientation(pending.piece, pending.size, 90);
+    const probe0 = getOrientation(
+      pending.piece,
+      pending.size,
+      0,
+      pending.flippedX,
+      pending.shrinkXPct,
+      pending.shrinkYPct
+    );
+    const probe90 = getOrientation(
+      pending.piece,
+      pending.size,
+      90,
+      pending.flippedX,
+      pending.shrinkXPct,
+      pending.shrinkYPct
+    );
     const minSpanMm = Math.min(probe0.heightMm, probe90.heightMm);
 
     if (minSpanMm <= usableWidthMm || depth >= 2) {
@@ -522,52 +634,55 @@ export function generateMarkerNesting(
     );
   }
 
-  // Sort Largest-Area First so large skirt panels interlock first, then waistbands fill the interior voids!
+  // Sort Largest-Area First so large panels interlock first, then small strips fill interior voids!
   items.sort((a, b) => b.piece.metrics.areaMm2 - a.piece.metrics.areaMm2);
 
   // Determine candidate rotations that STRICTLY fit inside `usableWidthMm` (zero overflow!)
-  const getFittingCandidates = (
-    piece: PatternPiece,
-    size: SizeCode
-  ): CandidateOrientation[] => {
+  const getFittingCandidates = (item: PendingItem): CandidateOrientation[] => {
+    const { piece, size, flippedX, shrinkXPct, shrinkYPct } = item;
+    // "Mỗi size một chiều" (Each Size One Way): S & L face 0°, M & XL face 180° — all pieces of the same size keep matching nap!
     const primaryAngles =
-      settings.rotationPolicy === "nap-one-way" ? [0] : [0, 180];
+      settings.rotationPolicy === "nap-one-way"
+        ? [0]
+        : settings.rotationPolicy === "each-size-one-way"
+          ? size === "M" || size === "XL"
+            ? [180]
+            : [0]
+          : [0, 180];
 
     const primaryCands = primaryAngles
-      .map((r) => getOrientation(piece, size, r))
+      .map((r) => getOrientation(piece, size, r, flippedX, shrinkXPct, shrinkYPct))
       .filter((c) => c.heightMm <= usableWidthMm);
 
     if (settings.rotationPolicy === "smart-fit") {
-      // In smart-fit mode:
-      // - If primary 0°/180° overflows (like 180° skirt = 164cm wide > 147cm roll), automatically use 90°/270°!
-      // - Also allow 90°/270° for waistbands or whenever it unlocks tighter Yin-Yang interlocking!
-      const crossAngles =
-        settings.rotationPolicy === "smart-fit" ? [90, 270] : [];
-      const crossCands = crossAngles
-        .map((r) => getOrientation(piece, size, r))
+      const crossCands = [90, 270]
+        .map((r) => getOrientation(piece, size, r, flippedX, shrinkXPct, shrinkYPct))
         .filter((c) => c.heightMm <= usableWidthMm);
 
       if (primaryCands.length === 0 && crossCands.length > 0) {
         didCrossGrain = true;
         return crossCands;
       }
-      // For waistbands or smart interlocking, evaluate both primary & cross-grain to achieve highest fabric efficiency
       if (piece.id.startsWith("waistband")) {
         return [...primaryCands, ...crossCands];
       }
       return primaryCands.length > 0 ? primaryCands : crossCands;
     }
 
-    // Even in strict 0°/180° or 1-way mode, if primary angle overflows the fabric roll,
-    // fall back to 90°/270° rather than overflowing off the table!
     if (primaryCands.length > 0) {
       return primaryCands;
     }
 
     const fallbackAngles =
-      settings.rotationPolicy === "nap-one-way" ? [90] : [90, 270];
+      settings.rotationPolicy === "nap-one-way"
+        ? [90]
+        : settings.rotationPolicy === "each-size-one-way"
+          ? size === "M" || size === "XL"
+            ? [270]
+            : [90]
+          : [90, 270];
     const fallbackCands = fallbackAngles
-      .map((r) => getOrientation(piece, size, r))
+      .map((r) => getOrientation(piece, size, r, flippedX, shrinkXPct, shrinkYPct))
       .filter((c) => c.heightMm <= usableWidthMm);
 
     if (fallbackCands.length > 0) {
@@ -575,8 +690,9 @@ export function generateMarkerNesting(
       return fallbackCands;
     }
 
-    // Ultimate fallback if fabric width was set unrealistically tiny
-    const anyCand = [0, 90, 180, 270].map((r) => getOrientation(piece, size, r));
+    const anyCand = [0, 90, 180, 270].map((r) =>
+      getOrientation(piece, size, r, flippedX, shrinkXPct, shrinkYPct)
+    );
     anyCand.sort((a, b) => a.heightMm - b.heightMm);
     warnings.push(
       `Khổ vải ${settings.fabricWidthCm} cm quá hẹp so với mảnh ${piece.code} (${roundCm(anyCand[0].heightMm / 10, 1)} cm).`
@@ -636,7 +752,7 @@ export function generateMarkerNesting(
   };
 
   items.forEach((item, itemIdx) => {
-    const candidates = getFittingCandidates(item.piece, item.size);
+    const candidates = getFittingCandidates(item);
 
     let bestChoice: {
       cand: CandidateOrientation;
@@ -772,16 +888,22 @@ export function generateMarkerNesting(
       poly.map((p) => translatePoint(p, offsetXMm, offsetYMm))
     );
 
+    const shrinkAreaScale =
+      (1 + item.shrinkXPct / 100) * (1 + item.shrinkYPct / 100);
+    const scaledAreaMm2 = roundMm(item.piece.metrics.areaMm2 * shrinkAreaScale);
+
     placedPieces.push({
       uid: item.uid,
       pieceId: item.piece.id,
       code: item.piece.code,
       name: item.piece.name,
       englishName: item.piece.englishName,
+      materialCode: item.materialCode,
       size: item.size,
       color: item.color,
       instanceIndex: item.instanceIndex,
       rotationDeg: cand.rotationDeg,
+      flippedX: item.flippedX,
       cutPolygons,
       sewPolygons,
       grainStart: translatePoint(cand.grainStartZero, offsetXMm, offsetYMm),
@@ -795,15 +917,20 @@ export function generateMarkerNesting(
         width: cand.widthMm,
         height: cand.heightMm,
       },
-      areaMm2: item.piece.metrics.areaMm2,
+      areaMm2: scaledAreaMm2,
     });
 
-    totalPieceAreaMm2 += item.piece.metrics.areaMm2;
+    totalPieceAreaMm2 += scaledAreaMm2;
   });
 
   if (didCrossGrain) {
     optimizationNotes.push(
       `Đã tự động xoay canh ngang 90°/270° cài răng lược so le trên–dưới để mảnh rập nằm gọn 100% trong khổ hữu dụng ${roundCm(usableWidthMm / 10, 1)} cm và nhét bản lưng vào khe trống.`
+    );
+  }
+  if (settings.rotationPolicy === "each-size-one-way") {
+    optimizationNotes.push(
+      `Quy tắc "Mỗi size một chiều" (One-Way Per Size): Size S/L hướng 0° và Size M/XL hướng 180° — đảm bảo đồng chiều tuyết trong cùng sản phẩm.`
     );
   }
 
@@ -812,6 +939,7 @@ export function generateMarkerNesting(
     100
   );
   const markerLengthMm = roundMm(exactMaxX + 15);
+  const markerLengthYards = roundCm(metersToYards(markerLengthMm / 1000), 2);
   const usableMarkerAreaMm2 = markerLengthMm * usableWidthMm;
 
   const rawEfficiency =
@@ -827,7 +955,9 @@ export function generateMarkerNesting(
     markerLengthMm / 1000 / Math.max(1, garmentsPerLay),
     2
   );
+  const yardsPerGarment = roundCm(metersToYards(metersPerGarment), 2);
   const totalFabricMeters = roundCm(((markerLengthMm + 20) / 1000) * plies, 2);
+  const totalFabricYards = roundCm(metersToYards(totalFabricMeters), 2);
 
   return {
     placedPieces,
@@ -835,6 +965,7 @@ export function generateMarkerNesting(
     selvedgeMm,
     usableWidthMm,
     markerLengthMm,
+    markerLengthYards,
     totalPieceAreaMm2,
     usableMarkerAreaMm2,
     efficiencyPct,
@@ -842,7 +973,10 @@ export function generateMarkerNesting(
     garmentsPerLay,
     totalGarmentsCut,
     metersPerGarment,
+    yardsPerGarment,
     totalFabricMeters,
+    totalFabricYards,
+    materialFilter,
     optimizationNotes,
     warnings,
   };

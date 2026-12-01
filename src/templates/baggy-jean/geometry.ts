@@ -1,9 +1,12 @@
 import {
+  catmullRomChainToBeziers,
   computePathPerimeter,
   computePathsBoundingBox,
   createAnnularSectorSegments,
   createOffsetAnnularSectorSegments,
+  distance2D,
   mergeBoundingBoxes,
+  offsetPolylineChain,
   polarPoint,
   pt,
   roundCm,
@@ -13,6 +16,7 @@ import type {
   FormulaItem,
   Notch,
   ParamValues,
+  PathSegment,
   PatternGeometryResult,
   PatternPiece,
   Point2D,
@@ -25,10 +29,51 @@ export interface BaggyJeanGeometryOptions {
   backOriginX?: number;
   /** Shared Y anchor for secondary pieces (Waistband, Yoke, Pockets) below legs */
   auxAnchorY?: number;
-  /** Fixed curved waistband inner radius from Base Size for symmetric Gerber grading */
-  fixedWaistbandRTopMm?: number;
+  /** Fixed curved waistband BOTTOM sew radius from Base Size for symmetric Gerber grading */
+  fixedWaistbandRBotMm?: number;
   /** Frozen grainlines per piece ID (from Base Size) so Gerber AccuMark keeps all graded sizes locked */
   fixedGrainlines?: Record<string, { start: Point2D; end: Point2D }>;
+  /** Apply C1/C2 automatic curve smoothing on side/inseam transitions (default true) */
+  autoSmooth?: boolean;
+}
+
+/**
+ * Standard +4.0 cm (40 mm) Back-over-Front Shift (Chồm sườn thân sau +4 cm):
+ * For Waist (Lưng), Hip (Mông), Thigh (Đùi), Knee (Gối), and Hem (Lai):
+ *   Back Half-Width - Front Half-Width = 40.00 mm (4.00 cm)
+ *   Back Half-Width + Front Half-Width = Exact Target Circumference / 2 (or Leg Circumference)
+ */
+const BACK_OVER_FRONT_SHIFT_MM = 40;
+
+export function computeTrouserPanelWidthsMm(p: BaggyJeanParams) {
+  const halfShift = BACK_OVER_FRONT_SHIFT_MM / 2; // 20 mm
+  const frontWaistW = roundMm(Math.max(40, (p.waist * 10) / 4 - halfShift));
+  const backWaistW = roundMm(Math.max(80, (p.waist * 10) / 4 + halfShift));
+
+  const frontHipW = roundMm(Math.max(60, (p.hip * 10) / 4 - halfShift));
+  const backHipW = roundMm(Math.max(100, (p.hip * 10) / 4 + halfShift));
+
+  const frontThighW = roundMm(Math.max(80, (p.thigh * 10) / 2 - halfShift));
+  const backThighW = roundMm(Math.max(120, (p.thigh * 10) / 2 + halfShift));
+
+  const frontKneeW = roundMm(Math.max(60, (p.knee * 10) / 2 - halfShift));
+  const backKneeW = roundMm(Math.max(100, (p.knee * 10) / 2 + halfShift));
+
+  const frontHemW = roundMm(Math.max(60, (p.hemOpening * 10) / 2 - halfShift));
+  const backHemW = roundMm(Math.max(100, (p.hemOpening * 10) / 2 + halfShift));
+
+  return {
+    frontWaistW,
+    backWaistW,
+    frontHipW,
+    backHipW,
+    frontThighW,
+    backThighW,
+    frontKneeW,
+    backKneeW,
+    frontHemW,
+    backHemW,
+  };
 }
 
 /**
@@ -103,39 +148,45 @@ function approxPolygonAreaMm2(verts: Point2D[]): number {
 function buildFrontPanel(
   p: BaggyJeanParams,
   options?: BaggyJeanGeometryOptions
-): PatternPiece {
+): { piece: PatternPiece; waistSewLenMm: number } {
   const sa = roundMm(p.seamAllowance * 10);
   const hemSa = roundMm(p.hemAllowance * 10 * 2); // Clean finished double-turn hem (5/8" x 2 = 31.75 mm)
+  const autoSmooth = options?.autoSmooth ?? true;
 
-  const panelRiseMm = roundMm(Math.max(100, (p.frontRise - p.waistbandHeight) * 10));
+  const panelRiseMm = roundMm(Math.max(95, (p.frontRise - p.waistbandHeight) * 10));
   const inseamMm = roundMm(p.inseam * 10);
-  const hipY = -76.2; // 3" above crotch line per WV1499LSB-TD spec
+  // Proportionally safe Hip & Knee elevations so extreme sliders (e.g. frontRise=18, inseam=58) never fold or kink!
+  const hipY = roundMm(-Math.min(76.2, panelRiseMm * 0.48));
   const thighY = 25.4; // 1" below crotch line per PP Fit Record
-  const kneeY = 330.2; // 13" below crotch line per PP Fit Record
+  const kneeY = roundMm(Math.min(330.2, inseamMm * 0.42));
 
-  // Front/Back distribution calibrated for authentic Super Baggy denim balance:
-  // Front takes ~46% of waist/hip/knee/hem, ~44.5% of thigh (Back carries deeper seat hook)
-  const frontWaistW = roundMm(p.waist * 10 * 0.242);
-  const frontHipW = roundMm(p.hip * 10 * 0.24);
-  const frontThighW = roundMm(p.thigh * 10 * 0.445);
-  const frontKneeW = roundMm(p.knee * 10 * 0.465);
-  const frontHemW = roundMm(p.hemOpening * 10 * 0.465);
+  // Exact +4.0 cm Back-over-Front Balance (Back - Front = 40.00 mm on Waist, Hip, Thigh, Knee, Hem!)
+  const w = computeTrouserPanelWidthsMm(p);
+  const { frontWaistW, frontHipW, frontThighW, frontKneeW, frontHemW } = w;
 
-  // Front crotch hook extension = ~18% of front thigh width
-  const crotchHookMm = roundMm(Math.max(38, frontThighW * 0.175));
-  const cfFlyX = roundMm(frontThighW * 0.5 - crotchHookMm);
-  const waistSideX = roundMm(cfFlyX - frontWaistW);
-  const hipSideX = roundMm(cfFlyX - frontHipW);
-
+  // Front crotch hook extension balanced cleanly with front hip & thigh width
+  const crotchHookMm = roundMm(
+    Math.max(36, Math.min(frontThighW * 0.2, frontHipW * 0.24))
+  );
   const thighSideX = roundMm(-frontThighW * 0.5);
   const thighInseamX = roundMm(frontThighW * 0.5);
+  const cfFlyX = roundMm(thighInseamX - crotchHookMm);
+
+  // Diagonal-exact Front Waist so true Euclidean sew-edge length equals `frontWaistW` to 0.00 mm!
+  const frontWaistDropMm = 8;
+  const frontWaistDx = Math.sqrt(
+    Math.max(400, frontWaistW * frontWaistW - frontWaistDropMm * frontWaistDropMm)
+  );
+  const waistSideX = roundMm(cfFlyX - frontWaistDx);
+  const hipSideX = roundMm(cfFlyX - frontHipW);
+
   const kneeSideX = roundMm(-frontKneeW * 0.5);
   const kneeInseamX = roundMm(frontKneeW * 0.5);
   const hemSideX = roundMm(-frontHemW * 0.5);
   const hemInseamX = roundMm(frontHemW * 0.5);
 
-  // Slight anatomical center-front drop (10 mm) for low-rise contour comfort
-  const yWaistCF = roundMm(-panelRiseMm + 10);
+  // Slight anatomical center-front drop (8 mm) for low-rise contour comfort
+  const yWaistCF = roundMm(-panelRiseMm + frontWaistDropMm);
   const yWaistSS = roundMm(-panelRiseMm);
   const yCrotch = 0;
 
@@ -150,15 +201,34 @@ function buildFrontPanel(
   const pHemMid = pt(0, inseamMm);
   const pHemSS = pt(hemSideX, inseamMm);
   const pKneeSS = pt(kneeSideX, kneeY);
+  const pThighSS = pt(thighSideX, thighY);
   const pHipSS = pt(hipSideX, hipY);
 
-  // Front crotch hook Bezier control points
+  const waistSewLenMm = distance2D(pWaistSS, pWaistCF);
+
+  // Front crotch hook Bezier control points (tangent vertical at fly start -> horizontal at crotch point)
   const c1Fly = pt(cfFlyX, roundMm(yCrotch - 6));
   const c2Fly = pt(roundMm(cfFlyX + crotchHookMm * 0.52), yCrotch);
 
-  // Hip smooth Bezier control points (Side Seam from waist down to thigh)
-  const c1Hip = pt(roundMm(hipSideX - 4), roundMm(yWaistSS + (hipY - yWaistSS) * 0.55));
-  const c2Hip = pt(roundMm(Math.min(hipSideX, thighSideX)), roundMm(hipY + 42));
+  // Smooth C1 chains for Inseam & Side Seam (eliminates hip-to-thigh & knee kinks at ALL slider settings!)
+  const inseamPts = [pCrotchPt, pKneeIn, pHemIn];
+  const sideSeamPts = [pHemSS, pKneeSS, pThighSS, pHipSS, pWaistSS];
+
+  const inseamSewSegs: PathSegment[] = autoSmooth
+    ? catmullRomChainToBeziers(inseamPts, 0.3)
+    : [
+        { type: "L", to: pKneeIn },
+        { type: "L", to: pHemIn },
+      ];
+
+  const sideSewSegs: PathSegment[] = autoSmooth
+    ? catmullRomChainToBeziers(sideSeamPts, 0.34)
+    : [
+        { type: "L", to: pKneeSS },
+        { type: "L", to: pThighSS },
+        { type: "L", to: pHipSS },
+        { type: "L", to: pWaistSS },
+      ];
 
   const sewPath: VectorPath = {
     id: "frt-sew-main",
@@ -170,45 +240,52 @@ function buildFrontPanel(
       { type: "L", to: pWaistCF },
       { type: "L", to: pFlyCurveStart },
       { type: "C", cp1: c1Fly, cp2: c2Fly, to: pCrotchPt },
-      { type: "L", to: pKneeIn },
-      { type: "L", to: pHemIn },
+      ...inseamSewSegs,
       { type: "L", to: pHemMid },
       { type: "L", to: pHemSS },
-      { type: "L", to: pKneeSS },
-      { type: "L", to: pt(thighSideX, thighY) },
-      { type: "C", cp1: c2Hip, cp2: c1Hip, to: pWaistSS },
+      ...sideSewSegs,
       { type: "Z" },
     ],
   };
 
-  // Cut boundary (+ seam allowance around body, + clean finished hem fold at bottom)
+  // Cut boundary (+ seam allowance cleanly offset along smooth normals, + hem fold at bottom)
+  // For Front Inseam (moving +Y down), right-hand normal (side = -1) points +X (outward).
+  // For Front Side Seam (moving -Y up), right-hand normal (side = -1) points -X (outward).
+  const cutInseamPts = offsetPolylineChain(inseamPts, sa, -1);
+  cutInseamPts[0] = pt(pCrotchPt.x + sa, pCrotchPt.y - sa * 0.4);
+  cutInseamPts[cutInseamPts.length - 1] = pt(pHemIn.x + sa, pHemIn.y + hemSa);
+
+  const cutSidePts = offsetPolylineChain(sideSeamPts, sa, -1);
+  cutSidePts[0] = pt(pHemSS.x - sa, pHemSS.y + hemSa);
+  cutSidePts[cutSidePts.length - 1] = pt(pWaistSS.x - sa, pWaistSS.y - sa);
+
+  const cutInseamSegs: PathSegment[] = autoSmooth
+    ? catmullRomChainToBeziers(cutInseamPts, 0.3)
+    : cutInseamPts.slice(1).map((v) => ({ type: "L" as const, to: v }));
+
+  const cutSideSegs: PathSegment[] = autoSmooth
+    ? catmullRomChainToBeziers(cutSidePts, 0.34)
+    : cutSidePts.slice(1).map((v) => ({ type: "L" as const, to: v }));
+
   const cutPath: VectorPath = {
     id: "frt-cut-main",
     kind: "cut",
     closed: true,
     label: "Đường cắt thân trước (Front Cut)",
     segments: [
-      { type: "M", to: pt(pWaistSS.x - sa, pWaistSS.y - sa) },
+      { type: "M", to: cutSidePts[cutSidePts.length - 1] },
       { type: "L", to: pt(pWaistCF.x + sa, pWaistCF.y - sa) },
       { type: "L", to: pt(pFlyCurveStart.x + sa, pFlyCurveStart.y) },
       {
         type: "C",
         cp1: pt(c1Fly.x + sa, c1Fly.y - sa * 0.8),
         cp2: pt(c2Fly.x, c2Fly.y - sa),
-        to: pt(pCrotchPt.x + sa, pCrotchPt.y - sa * 0.4),
+        to: cutInseamPts[0],
       },
-      { type: "L", to: pt(pKneeIn.x + sa, pKneeIn.y) },
-      { type: "L", to: pt(pHemIn.x + sa, pHemIn.y + hemSa) },
+      ...cutInseamSegs,
       { type: "L", to: pt(pHemMid.x, pHemMid.y + hemSa) },
-      { type: "L", to: pt(pHemSS.x - sa, pHemSS.y + hemSa) },
-      { type: "L", to: pt(pKneeSS.x - sa, pKneeSS.y) },
-      { type: "L", to: pt(thighSideX - sa, thighY) },
-      {
-        type: "C",
-        cp1: pt(c2Hip.x - sa, c2Hip.y),
-        cp2: pt(c1Hip.x - sa, c1Hip.y),
-        to: pt(pWaistSS.x - sa, pWaistSS.y - sa),
-      },
+      { type: "L", to: cutSidePts[0] },
+      ...cutSideSegs,
       { type: "Z" },
     ],
   };
@@ -323,7 +400,7 @@ function buildFrontPanel(
     pt(thighSideX - sa, thighY),
   ];
 
-  return {
+  const piece: PatternPiece = {
     id: "front-panel",
     code: "FRT-01",
     name: "Thân trước quần Jean",
@@ -331,6 +408,7 @@ function buildFrontPanel(
     cutQuantity: 2,
     cutNote: "Cắt ×2 (Cut 2 — Self Pair)",
     material: "self",
+    materialCode: "C",
     sewPaths: [sewPath],
     cutPaths: [cutPath],
     internalPaths,
@@ -376,10 +454,12 @@ function buildFrontPanel(
       areaMm2: approxPolygonAreaMm2(areaVerts),
     },
   };
+
+  return { piece, waistSewLenMm };
 }
 
 /**
- * PIECE 2: BCK-01 — THÂN SAU QUẦN JEAN (Back Panel below Yoke — Cut ×2)
+ * PIECE 2: BCK-01 — THÂN SAU QUẦN JEAN (Back Panel — Cut ×2)
  * Positioned cleanly to the right of Front Panel along crease X = originX.
  * Left side (-X relative to originX) = Center Back / Seat Hook / Inseam
  * Right side (+X relative to originX) = Side Seam (Outseam)
@@ -394,37 +474,44 @@ function buildBackPanel(
   yokeSeamSS: Point2D;
   topWaistCB: Point2D;
   topWaistSS: Point2D;
+  waistSewLenMm: number;
 } {
   const sa = roundMm(p.seamAllowance * 10);
   const hemSa = roundMm(p.hemAllowance * 10 * 2);
+  const autoSmooth = options?.autoSmooth ?? true;
 
   const fullBackRiseMm = roundMm(
-    Math.max(180, (p.backRise - p.waistbandHeight) * 10)
+    Math.max(175, (p.backRise - p.waistbandHeight) * 10)
   );
-  const yokeCBMm = roundMm(p.backYokeCenter * 10);
-  const yokeSSMm = roundMm(p.backYokeSide * 10);
+  const yokeCBMm = p.includeBackYoke ? roundMm(p.backYokeCenter * 10) : 0;
+  const yokeSSMm = p.includeBackYoke ? roundMm(p.backYokeSide * 10) : 0;
   const inseamMm = roundMm(p.inseam * 10);
 
-  const hipY = -76.2;
+  const hipY = roundMm(-Math.min(76.2, fullBackRiseMm * 0.34));
   const thighY = 25.4;
-  const kneeY = 330.2;
+  const kneeY = roundMm(Math.min(330.2, inseamMm * 0.42));
 
-  // Back carries ~55.5% of thigh (deep seat hook), ~53.5% of knee & hem opening
-  const backWaistW = roundMm(p.waist * 10 * 0.258);
-  const backHipW = roundMm(p.hip * 10 * 0.26);
-  const backThighW = roundMm(p.thigh * 10 * 0.555);
-  const backKneeW = roundMm(p.knee * 10 * 0.535);
-  const backHemW = roundMm(p.hemOpening * 10 * 0.535);
+  // Exact +4.0 cm Back-over-Front Balance (Back - Front = 40.00 mm on Waist, Hip, Thigh, Knee, Hem!)
+  const w = computeTrouserPanelWidthsMm(p);
+  const { backWaistW, backHipW, backThighW, backKneeW, backHemW } = w;
 
-  const backHookMm = roundMm(Math.max(76, backThighW * 0.255));
+  const backHookMm = roundMm(
+    Math.max(72, Math.min(backThighW * 0.255, backHipW * 0.36))
+  );
   const thighInseamX = roundMm(originX - backThighW * 0.5);
   const thighSideX = roundMm(originX + backThighW * 0.5);
 
-  // Back seat slant tilts CB inward (~26mm) toward crease for anatomical seat angle
-  const seatTiltMm = 26;
+  // Back seat slant tilts CB inward (~24mm) toward crease for anatomical seat angle
+  const seatTiltMm = 24;
   const cbHipX = roundMm(thighInseamX + backHookMm);
   const cbTopWaistX = roundMm(cbHipX + seatTiltMm);
-  const ssTopWaistX = roundMm(cbTopWaistX + backWaistW);
+
+  // Diagonal-exact Back Waist so true Euclidean sew-edge length equals `backWaistW` to 0.00 mm!
+  const backWaistDropMm = 24;
+  const backWaistDx = Math.sqrt(
+    Math.max(600, backWaistW * backWaistW - backWaistDropMm * backWaistDropMm)
+  );
+  const ssTopWaistX = roundMm(cbTopWaistX + backWaistDx);
   const ssHipX = roundMm(cbHipX + backHipW);
 
   const kneeInseamX = roundMm(originX - backKneeW * 0.5);
@@ -432,19 +519,21 @@ function buildBackPanel(
   const hemInseamX = roundMm(originX - backHemW * 0.5);
   const hemSideX = roundMm(originX + backHemW * 0.5);
 
-  // Full Back Waist Top coordinates (before separating Back Yoke)
+  // Full Back Waist Top coordinates (before optional Back Yoke separation)
   const topWaistCB = pt(cbTopWaistX, roundMm(-fullBackRiseMm));
-  const topWaistSS = pt(ssTopWaistX, roundMm(-fullBackRiseMm + 48));
+  const topWaistSS = pt(ssTopWaistX, roundMm(-fullBackRiseMm + backWaistDropMm));
+  const waistSewLenMm = distance2D(topWaistCB, topWaistSS);
 
-  // Yoke Seam Line separating Back Yoke from Back Lower Panel
-  const yokeSeamCB = pt(
-    roundMm(cbTopWaistX - seatTiltMm * (yokeCBMm / fullBackRiseMm)),
-    roundMm(topWaistCB.y + yokeCBMm)
-  );
-  const yokeSeamSS = pt(
-    roundMm(ssTopWaistX + 4),
-    roundMm(topWaistSS.y + yokeSSMm)
-  );
+  // Active top edge of Back Panel (Full Waist when yoke hidden, or Yoke Seam when yoke enabled)
+  const yokeSeamCB = p.includeBackYoke
+    ? pt(
+        roundMm(cbTopWaistX - seatTiltMm * (yokeCBMm / fullBackRiseMm)),
+        roundMm(topWaistCB.y + yokeCBMm)
+      )
+    : topWaistCB;
+  const yokeSeamSS = p.includeBackYoke
+    ? pt(roundMm(ssTopWaistX + 4), roundMm(topWaistSS.y + yokeSSMm))
+    : topWaistSS;
 
   // Back Crotch Point drops ~8mm below horizontal crotch line for ease
   const pCrotchBack = pt(thighInseamX, 8);
@@ -455,14 +544,37 @@ function buildBackPanel(
   const pKneeSS = pt(kneeSideX, kneeY);
   const pThighSS = pt(thighSideX, thighY);
   const pHipSS = pt(ssHipX, hipY);
+  const pCbHip = pt(cbHipX, hipY);
 
-  // Deep smooth Back Crotch Curve Bezier
-  const c1Seat = pt(roundMm(cbHipX - 10), roundMm(hipY + 78));
-  const c2Seat = pt(roundMm(thighInseamX + backHookMm * 0.45), 10);
+  // Tangent-continuous Back Seat Curve (horizontal at crotch -> C1-smooth into CB hip-to-waist line)
+  const seatDx = yokeSeamCB.x - pCbHip.x;
+  const seatDy = yokeSeamCB.y - pCbHip.y;
+  const seatLen = Math.hypot(seatDx, seatDy) || 1;
+  const seatUx = seatDx / seatLen;
+  const seatUy = seatDy / seatLen;
+  const seatHandle = Math.min(54, seatLen * 0.45);
+  const c1Seat = pt(roundMm(pCbHip.x - seatUx * seatHandle), roundMm(pCbHip.y - seatUy * seatHandle));
+  const c2Seat = pt(roundMm(thighInseamX + backHookMm * 0.46), 8);
 
-  // Back Side Seam hip curve
-  const c1BackHip = pt(roundMm(ssHipX + 6), roundMm(hipY + 38));
-  const c2BackHip = pt(roundMm(ssHipX + 4), roundMm(yokeSeamSS.y + (hipY - yokeSeamSS.y) * 0.55));
+  // Smooth C1 Side Seam & Back Inner Seam (ZERO kinks at hip/thigh/inner knee even at extreme sliders!)
+  const backSidePts = [yokeSeamSS, pHipSS, pThighSS, pKneeSS, pHemSS];
+  const backInseamPts = [pHemIn, pKneeIn, pCrotchBack];
+
+  const backSideSewSegs: PathSegment[] = autoSmooth
+    ? catmullRomChainToBeziers(backSidePts, 0.34)
+    : [
+        { type: "L", to: pHipSS },
+        { type: "L", to: pThighSS },
+        { type: "L", to: pKneeSS },
+        { type: "L", to: pHemSS },
+      ];
+
+  const backInseamSewSegs: PathSegment[] = autoSmooth
+    ? catmullRomChainToBeziers(backInseamPts, 0.34)
+    : [
+        { type: "L", to: pKneeIn },
+        { type: "L", to: pCrotchBack },
+      ];
 
   const sewPath: VectorPath = {
     id: "bck-sew-main",
@@ -472,17 +584,37 @@ function buildBackPanel(
     segments: [
       { type: "M", to: yokeSeamCB },
       { type: "L", to: yokeSeamSS },
-      { type: "C", cp1: c2BackHip, cp2: c1BackHip, to: pThighSS },
-      { type: "L", to: pKneeSS },
-      { type: "L", to: pHemSS },
+      ...backSideSewSegs,
       { type: "L", to: pHemMid },
       { type: "L", to: pHemIn },
-      { type: "L", to: pKneeIn },
-      { type: "L", to: pCrotchBack },
-      { type: "C", cp1: c2Seat, cp2: c1Seat, to: yokeSeamCB },
+      ...backInseamSewSegs,
+      { type: "C", cp1: c2Seat, cp2: c1Seat, to: pCbHip },
+      { type: "L", to: yokeSeamCB },
       { type: "Z" },
     ],
   };
+
+  // Cut boundary (+ seam allowance cleanly offset along smooth normals)
+  // Back Side Seam moves +Y down -> right-hand normal (side = -1) points +X (outward).
+  // Back Inseam moves -Y up -> right-hand normal (side = -1) points -X (outward).
+  const cutBackSidePts = offsetPolylineChain(backSidePts, sa, -1);
+  cutBackSidePts[0] = pt(yokeSeamSS.x + sa, yokeSeamSS.y - sa);
+  cutBackSidePts[cutBackSidePts.length - 1] = pt(pHemSS.x + sa, pHemSS.y + hemSa);
+
+  const cutBackInseamPts = offsetPolylineChain(backInseamPts, sa, -1);
+  cutBackInseamPts[0] = pt(pHemIn.x - sa, pHemIn.y + hemSa);
+  cutBackInseamPts[cutBackInseamPts.length - 1] = pt(pCrotchBack.x - sa, pCrotchBack.y - sa * 0.4);
+
+  const cutBackSideSegs: PathSegment[] = autoSmooth
+    ? catmullRomChainToBeziers(cutBackSidePts, 0.34)
+    : cutBackSidePts.slice(1).map((v) => ({ type: "L" as const, to: v }));
+
+  const cutBackInseamSegs: PathSegment[] = autoSmooth
+    ? catmullRomChainToBeziers(cutBackInseamPts, 0.34)
+    : cutBackInseamPts.slice(1).map((v) => ({ type: "L" as const, to: v }));
+
+  const cutCbTop = pt(yokeSeamCB.x - sa, yokeSeamCB.y - sa);
+  const cutCbHip = pt(pCbHip.x - sa, pCbHip.y);
 
   const cutPath: VectorPath = {
     id: "bck-cut-main",
@@ -490,26 +622,19 @@ function buildBackPanel(
     closed: true,
     label: "Đường cắt thân sau (Back Cut)",
     segments: [
-      { type: "M", to: pt(yokeSeamCB.x - sa, yokeSeamCB.y - sa) },
-      { type: "L", to: pt(yokeSeamSS.x + sa, yokeSeamSS.y - sa) },
-      {
-        type: "C",
-        cp1: pt(c2BackHip.x + sa, c2BackHip.y),
-        cp2: pt(c1BackHip.x + sa, c1BackHip.y),
-        to: pt(pThighSS.x + sa, pThighSS.y),
-      },
-      { type: "L", to: pt(pKneeSS.x + sa, pKneeSS.y) },
-      { type: "L", to: pt(pHemSS.x + sa, pHemSS.y + hemSa) },
+      { type: "M", to: cutCbTop },
+      { type: "L", to: cutBackSidePts[0] },
+      ...cutBackSideSegs,
       { type: "L", to: pt(pHemMid.x, pHemMid.y + hemSa) },
-      { type: "L", to: pt(pHemIn.x - sa, pHemIn.y + hemSa) },
-      { type: "L", to: pt(pKneeIn.x - sa, pKneeIn.y) },
-      { type: "L", to: pt(pCrotchBack.x - sa, pCrotchBack.y - sa * 0.4) },
+      { type: "L", to: cutBackInseamPts[0] },
+      ...cutBackInseamSegs,
       {
         type: "C",
         cp1: pt(c2Seat.x, c2Seat.y - sa),
         cp2: pt(c1Seat.x - sa, c1Seat.y),
-        to: pt(yokeSeamCB.x - sa, yokeSeamCB.y - sa),
+        to: cutCbHip,
       },
+      { type: "L", to: cutCbTop },
       { type: "Z" },
     ],
   };
@@ -614,6 +739,7 @@ function buildBackPanel(
     cutQuantity: 2,
     cutNote: "Cắt ×2 (Cut 2 — Self Pair)",
     material: "self",
+    materialCode: "C",
     sewPaths: [sewPath],
     cutPaths: [cutPath],
     internalPaths,
@@ -635,8 +761,8 @@ function buildBackPanel(
     ],
     labelAnchor: pt(originX, roundMm(kneeY - 70)),
     keyPoints: [
-      { id: "b-kp-1", code: "B1", label: "Đường đô giữa sau (Back Yoke CB)", point: yokeSeamCB },
-      { id: "b-kp-2", code: "B2", label: "Đường đô sườn (Back Yoke SS)", point: yokeSeamSS },
+      { id: "b-kp-1", code: "B1", label: p.includeBackYoke ? "Đường đô giữa sau (Back Yoke CB)" : "Eo giữa sau (Back Waist CB)", point: yokeSeamCB },
+      { id: "b-kp-2", code: "B2", label: p.includeBackYoke ? "Đường đô sườn (Back Yoke SS)" : "Eo sườn sau (Back Waist SS)", point: yokeSeamSS },
       { id: "b-kp-3", code: "B3", label: "Mông sườn ngoài (Back Hip SS)", point: pHipSS },
       { id: "b-kp-4", code: "B4", label: "Lai giữa ống sau (Back Hem Mid)", point: pHemMid },
       { id: "b-kp-5", code: "B5", label: "Gối sườn trong (Back Knee In)", point: pKneeIn },
@@ -652,31 +778,33 @@ function buildBackPanel(
     },
   };
 
-  return { piece, yokeSeamCB, yokeSeamSS, topWaistCB, topWaistSS };
+  return { piece, yokeSeamCB, yokeSeamSS, topWaistCB, topWaistSS, waistSewLenMm };
 }
 
 /**
- * PIECE 3: YKE-01 — ĐÔ SAU (Back Yoke — Cut ×2)
- * Exact WV1499LSB-TD wedge: Center Back 2.0" (50.8mm) → Side Seam 3/4" (19.05mm).
- * Supports *Change Grainlines (R&D Note from PP Fit Record).
+ * PIECE 3: YKE-01 — ĐÔ SAU (Back Yoke — Cut ×2, Optional Advanced Sub-Detail)
+ * Top edge length matches Back Waist Sew Edge exactly.
  */
 function buildBackYokePiece(
   p: BaggyJeanParams,
   originX: number,
   topY: number,
+  exactBackWaistSewMm: number,
   options?: BaggyJeanGeometryOptions
 ): PatternPiece {
   const sa = roundMm(p.seamAllowance * 10);
-  const yokeW = roundMm(p.waist * 10 * 0.265);
+  const yokeW = roundMm(exactBackWaistSewMm);
   const hCB = roundMm(p.backYokeCenter * 10);
   const hSS = roundMm(p.backYokeSide * 10);
 
-  // Horizontal yoke oriented cleanly: left = CB (tall 50.8mm), right = SS (narrow 19.05mm)
-  const xL = roundMm(originX - yokeW / 2);
-  const xR = roundMm(originX + yokeW / 2);
+  // Exact top sew edge length = exactBackWaistSewMm
+  const topSlope = 10;
+  const dxTop = Math.sqrt(Math.max(400, yokeW * yokeW - topSlope * topSlope));
+  const xL = roundMm(originX - dxTop / 2);
+  const xR = roundMm(originX + dxTop / 2);
   const v0 = pt(xL, topY); // Top CB
-  const v1 = pt(xR, roundMm(topY + 12)); // Top SS (slight contour slope)
-  const v2 = pt(xR, roundMm(topY + 12 + hSS)); // Bot SS
+  const v1 = pt(xR, roundMm(topY + topSlope)); // Top SS
+  const v2 = pt(xR, roundMm(topY + topSlope + hSS)); // Bot SS
   const v3 = pt(xL, roundMm(topY + hCB)); // Bot CB
 
   const sewVerts = [v0, v1, v2, v3];
@@ -772,19 +900,23 @@ function buildBackYokePiece(
 }
 
 /**
- * PIECE 4: WBD-01 — CẠP LƯNG CONG 1 5/8" (Contour Waistband — Cut ×2)
- * Finished length = waist + 38.1mm (1.5" fly underlap extension), height = 41.3mm (1 5/8").
+ * PIECE 4: WBD-01 — CẠP LƯNG CONG / THẲNG (Contour / Straight Waistband — Cut ×2)
+ * Bottom sew-attachment edge matches `2 × (Front Waist Sew + Back Waist Sew)` to 0.00 mm across ALL sizes!
  */
 function buildJeanWaistbandPiece(
   p: BaggyJeanParams,
   centerX: number,
   anchorTopY: number,
+  frontWaistSewMm: number,
+  backWaistSewMm: number,
   options?: BaggyJeanGeometryOptions
 ): PatternPiece {
   const sa = roundMm(p.seamAllowance * 10);
-  const flyExtMm = 38.1; // 1.5" button/fly underlap
-  const totalLenMm = roundMm(p.waist * 10 + flyExtMm);
+  // Exact 1:1 bottom sew attachment length matching 2 × (Front Waist Sew + Back Waist Sew) — 0.00 cm discrepancy!
+  const halfAttachMm = roundMm(frontWaistSewMm + backWaistSewMm);
+  const totalLenMm = roundMm(halfAttachMm * 2);
   const heightMm = roundMm(p.waistbandHeight * 10);
+  const ssRatio = frontWaistSewMm / Math.max(1, totalLenMm);
 
   const sewPaths: VectorPath[] = [];
   const cutPaths: VectorPath[] = [];
@@ -834,6 +966,8 @@ function buildJeanWaistbandPiece(
       ],
     });
 
+    const ssLeftX = roundMm(centerX - halfW + frontWaistSewMm);
+    const ssRightX = roundMm(centerX + halfW - frontWaistSewMm);
     notches.push(
       {
         id: "wbd-notch-cb",
@@ -845,13 +979,22 @@ function buildJeanWaistbandPiece(
         label: "Giữa sau (CB)",
       },
       {
-        id: "wbd-notch-fly-ext",
-        point: pt(centerX + halfW - flyExtMm, yB),
-        cutPoint: pt(centerX + halfW - flyExtMm, yB + sa),
+        id: "wbd-notch-ss-l",
+        point: pt(ssLeftX, yB),
+        cutPoint: pt(ssLeftX, yB + sa),
         angle: -Math.PI / 2,
         depth: 5,
-        style: "T",
-        label: 'Điểm cài nút 27L (CF Overlap 1.5")',
+        style: "slit",
+        label: "Khớp sườn trái (Side Seam L)",
+      },
+      {
+        id: "wbd-notch-ss-r",
+        point: pt(ssRightX, yB),
+        cutPoint: pt(ssRightX, yB + sa),
+        angle: -Math.PI / 2,
+        depth: 5,
+        style: "slit",
+        label: "Khớp sườn phải (Side Seam R)",
       }
     );
 
@@ -862,13 +1005,13 @@ function buildJeanWaistbandPiece(
     ];
     areaMm2 = roundMm((totalLenMm + 2 * sa) * (heightMm + 2 * sa));
   } else {
-    // Low-rise contour waistband (truncated cone frustum: 4.5 cm flare over 4.13 cm height)
+    // Low-rise contour waistband: BOTTOM sew edge (`rBot * sweepRad`) === `totalLenMm` (0.00 mm match!)
     const defaultSweep = 45 / heightMm;
-    const rTop = roundMm(
-      options?.fixedWaistbandRTopMm ?? totalLenMm / defaultSweep
+    const rBot = roundMm(
+      options?.fixedWaistbandRBotMm ?? totalLenMm / defaultSweep + heightMm
     );
-    const sweepRad = totalLenMm / rTop;
-    const rBot = roundMm(rTop + heightMm);
+    const rTop = roundMm(Math.max(120, rBot - heightMm));
+    const sweepRad = totalLenMm / rBot;
     const arcCenter = pt(centerX, roundMm(anchorTopY - rTop));
     const midAngle = Math.PI / 2;
     const startAngle = midAngle - sweepRad / 2;
@@ -927,21 +1070,29 @@ function buildJeanWaistbandPiece(
       },
       {
         id: "wbd-notch-ss-r",
-        point: polarPoint(arcCenter, rBot, startAngle + sweepRad * 0.25),
-        cutPoint: polarPoint(arcCenter, offsetRes.outerCutRadius, startAngle + sweepRad * 0.25),
-        angle: startAngle + sweepRad * 0.25 + Math.PI,
+        point: polarPoint(arcCenter, rBot, startAngle + sweepRad * ssRatio),
+        cutPoint: polarPoint(
+          arcCenter,
+          offsetRes.outerCutRadius,
+          startAngle + sweepRad * ssRatio
+        ),
+        angle: startAngle + sweepRad * ssRatio + Math.PI,
         depth: 5,
         style: "slit",
-        label: "Dấu bấm sườn phải",
+        label: "Khớp sườn phải (Side Seam R)",
       },
       {
         id: "wbd-notch-ss-l",
-        point: polarPoint(arcCenter, rBot, startAngle + sweepRad * 0.75),
-        cutPoint: polarPoint(arcCenter, offsetRes.outerCutRadius, startAngle + sweepRad * 0.75),
-        angle: startAngle + sweepRad * 0.75 + Math.PI,
+        point: polarPoint(arcCenter, rBot, endAngle - sweepRad * ssRatio),
+        cutPoint: polarPoint(
+          arcCenter,
+          offsetRes.outerCutRadius,
+          endAngle - sweepRad * ssRatio
+        ),
+        angle: endAngle - sweepRad * ssRatio + Math.PI,
         depth: 5,
         style: "slit",
-        label: "Dấu bấm sườn trái",
+        label: "Khớp sườn trái (Side Seam L)",
       }
     );
 
@@ -982,6 +1133,7 @@ function buildJeanWaistbandPiece(
     cutQuantity: 2,
     cutNote: "Cắt ×2 (Cut 2 — Outer + Inner Band)",
     material: "self",
+    materialCode: "C",
     sewPaths,
     cutPaths,
     internalPaths,
@@ -1287,14 +1439,22 @@ export function generateBaggyJeanGeometry(
 ): PatternGeometryResult {
   const p = parseBaggyJeanParams(rawParams);
   const sa = roundMm(p.seamAllowance * 10);
+  const widths = computeTrouserPanelWidthsMm(p);
 
-  const frontPiece = buildFrontPanel(p, options);
+  const { piece: frontPiece, waistSewLenMm: frontWaistSewMm } = buildFrontPanel(
+    p,
+    options
+  );
 
   // Place Back Panel neatly to the right of Front Panel without collision
   const backOriginX =
     options?.backOriginX ??
-    roundMm(frontPiece.bbox.maxX + p.thigh * 10 * 0.34 + 130);
-  const { piece: backPiece } = buildBackPanel(p, backOriginX, options);
+    roundMm(frontPiece.bbox.maxX + widths.backThighW * 0.55 + 145);
+  const { piece: backPiece, waistSewLenMm: backWaistSewMm } = buildBackPanel(
+    p,
+    backOriginX,
+    options
+  );
 
   // Secondary pieces cleanly aligned below the two trouser legs
   const midLayoutX = roundMm((frontPiece.bbox.minX + backPiece.bbox.maxX) / 2);
@@ -1302,11 +1462,14 @@ export function generateBaggyJeanGeometry(
     options?.auxAnchorY ??
     roundMm(Math.max(frontPiece.bbox.maxY, backPiece.bbox.maxY) + 140);
 
-  // Account for upward curve rise of contoured waistband
-  const wbTotalLenMm = p.waist * 10 + 38.1;
-  const rTopEst =
-    options?.fixedWaistbandRTopMm ?? wbTotalLenMm / (45 / (p.waistbandHeight * 10));
-  const wbSweep = wbTotalLenMm / rTopEst;
+  // Exact bottom-edge waistband length = 2 × (Front Waist Sew + Back Waist Sew) -> 0.00 mm diff!
+  const wbTotalLenMm = roundMm(2 * (frontWaistSewMm + backWaistSewMm));
+  const wbHeightMm = roundMm(p.waistbandHeight * 10);
+  const rBotEst =
+    options?.fixedWaistbandRBotMm ??
+    roundMm(wbTotalLenMm / (45 / wbHeightMm) + wbHeightMm);
+  const rTopEst = Math.max(120, rBotEst - wbHeightMm);
+  const wbSweep = wbTotalLenMm / rBotEst;
   const wbRise =
     p.waistbandType === "curved"
       ? roundMm(rTopEst * (1 - Math.cos(wbSweep / 2)) + sa)
@@ -1316,23 +1479,27 @@ export function generateBaggyJeanGeometry(
     p,
     midLayoutX,
     roundMm(auxBaseY + wbRise),
+    frontWaistSewMm,
+    backWaistSewMm,
     options
   );
 
-  const row2Y = roundMm(waistbandPiece.bbox.maxY + 75);
-  const backYokePiece = buildBackYokePiece(
-    p,
-    roundMm(frontPiece.bbox.minX + 140),
-    row2Y,
-    options
-  );
+  const pieces: PatternPiece[] = [frontPiece, backPiece, waistbandPiece];
 
-  const pieces: PatternPiece[] = [
-    frontPiece,
-    backPiece,
-    waistbandPiece,
-    backYokePiece,
-  ];
+  const row2Y = roundMm(waistbandPiece.bbox.maxY + 85);
+  let cursorRow2X = roundMm(frontPiece.bbox.minX + 140);
+
+  if (p.includeBackYoke) {
+    const backYokePiece = buildBackYokePiece(
+      p,
+      cursorRow2X,
+      row2Y,
+      backWaistSewMm,
+      options
+    );
+    pieces.push(backYokePiece);
+    cursorRow2X = roundMm(backYokePiece.bbox.maxX + 135);
+  }
 
   if (p.includeFivePockets) {
     const backPocketPiece = buildPentagonPocketPiece({
@@ -1342,7 +1509,7 @@ export function generateBaggyJeanGeometry(
       englishName: "Back Patch Pocket",
       cutQuantity: 2,
       cutNote: "Cắt ×2 (Cut 2 — Back Left & Right)",
-      centerX: roundMm(backYokePiece.bbox.maxX + 135),
+      centerX: cursorRow2X,
       topY: row2Y,
       topW: 158.75, // 6 1/4"
       botW: 133.35, // 5 1/4"
@@ -1392,6 +1559,46 @@ export function generateBaggyJeanGeometry(
 
   const formulas: FormulaItem[] = [
     {
+      id: "waist-shift",
+      symbol: "Lưng T/S (+4)",
+      label: "Thân sau chồm thân trước chuẩn +4.0 cm (Lưng = Mông = Đùi = Gối = Lai)",
+      expression: "TT = Eo/4 − 2cm | TS = Eo/4 + 2cm",
+      substitution: `TT ${roundCm(widths.frontWaistW / 10, 2)} cm | TS ${roundCm(widths.backWaistW / 10, 2)} cm`,
+      valueCm: roundCm((widths.backWaistW - widths.frontWaistW) / 10, 2),
+      valueMm: roundMm(widths.backWaistW - widths.frontWaistW),
+      displayValue: `${roundCm(widths.frontWaistW / 10, 1)} / ${roundCm(widths.backWaistW / 10, 1)} cm (+4.0)`,
+    },
+    {
+      id: "wbd-match",
+      symbol: "Khớp Cạp",
+      label: "Chiều dài mép may Cạp lưng WBD-01 khớp 100% (TT + TS)",
+      expression: "2 × (Lưng TT + Lưng TS) = L_cạp",
+      substitution: `2 × (${roundCm(frontWaistSewMm / 10, 2)} + ${roundCm(backWaistSewMm / 10, 2)}) = ${roundCm(wbTotalLenMm / 10, 2)} cm`,
+      valueCm: roundCm(wbTotalLenMm / 10, 2),
+      valueMm: wbTotalLenMm,
+      displayValue: `${roundCm(wbTotalLenMm / 10, 2)} cm (Δ 0.00)`,
+    },
+    {
+      id: "thigh-split",
+      symbol: "Đùi T/S (+4)",
+      label: "Phân bổ đùi Trước / Sau (TS chồm TT đúng 4.0 cm)",
+      expression: "TT = Đùi/2 − 2cm | TS = Đùi/2 + 2cm",
+      substitution: `${roundCm(widths.frontThighW / 10, 2)} cm / ${roundCm(widths.backThighW / 10, 2)} cm`,
+      valueCm: roundCm(p.thigh, 1),
+      valueMm: roundMm(p.thigh * 10),
+      displayValue: `${roundCm(widths.frontThighW / 10, 1)} / ${roundCm(widths.backThighW / 10, 1)} cm`,
+    },
+    {
+      id: "hem-ratio",
+      symbol: "Gối / Lai (+4)",
+      label: "Phân bổ Ống lai Trước / Sau (TS chồm TT đúng 4.0 cm)",
+      expression: "TT = Ống/2 − 2cm | TS = Ống/2 + 2cm",
+      substitution: `${roundCm(widths.frontHemW / 10, 2)} + ${roundCm(widths.backHemW / 10, 2)} cm`,
+      valueCm: roundCm(p.hemOpening, 1),
+      valueMm: roundMm(p.hemOpening * 10),
+      displayValue: `${roundCm(widths.frontHemW / 10, 1)} / ${roundCm(widths.backHemW / 10, 1)} cm`,
+    },
+    {
       id: "outseam-len",
       symbol: "Dài sườn",
       label: "Tổng dài sườn ngoài dự kiến (Outseam incl. WB)",
@@ -1408,26 +1615,6 @@ export function generateBaggyJeanGeometry(
       substitution: `${p.frontRise} + ${p.backRise}`,
       valueCm: totalRiseCurveCm,
       valueMm: roundMm(totalRiseCurveCm * 10),
-    },
-    {
-      id: "thigh-split",
-      symbol: "Đùi T/S",
-      label: "Phân bổ đùi Trước / Sau (44.5% / 55.5%)",
-      expression: "thigh × 0.445 | thigh × 0.555",
-      substitution: `${roundCm(p.thigh * 0.445, 1)} cm / ${roundCm(p.thigh * 0.555, 1)} cm`,
-      valueCm: roundCm(p.thigh, 1),
-      valueMm: roundMm(p.thigh * 10),
-      displayValue: `${roundCm(p.thigh * 0.445, 1)} / ${roundCm(p.thigh * 0.555, 1)} cm`,
-    },
-    {
-      id: "hem-ratio",
-      symbol: "Ống lai",
-      label: 'Độ rộng ống Baggy (Opening — 25.0")',
-      expression: "hemOpening (46.5% Front / 53.5% Back)",
-      substitution: `${roundCm(p.hemOpening * 0.465, 1)} + ${roundCm(p.hemOpening * 0.535, 1)} cm`,
-      valueCm: roundCm(p.hemOpening, 1),
-      valueMm: roundMm(p.hemOpening * 10),
-      displayValue: `${roundCm(p.hemOpening, 1)} cm (${roundCm(p.hemOpening / 2.54, 1)}")`,
     },
   ];
 

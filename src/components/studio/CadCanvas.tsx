@@ -14,10 +14,12 @@ import {
   Eye,
   Grid3X3,
   Hand,
+  Info,
   Layers,
   Maximize2,
   Ruler,
   Scissors,
+  Spline,
   ZoomIn,
   ZoomOut,
 } from "lucide-react";
@@ -27,6 +29,13 @@ import {
   roundCm,
   roundMm,
 } from "@/lib/cad/math";
+import {
+  formatMm,
+  getPieceMaterialCode,
+  MATERIAL_GROUP_META,
+  mmToInches,
+  type UserEnvSettings,
+} from "@/lib/cad/units";
 import type {
   BoundingBox,
   GradedSizeEntry,
@@ -66,6 +75,9 @@ interface CadCanvasProps {
   layers: LayerVisibility;
   visibleSizes: SizeCode[];
   selectedPieceId: string | null;
+  userEnv: UserEnvSettings;
+  autoSmooth: boolean;
+  onToggleAutoSmooth: () => void;
   onToggleLayer: (key: keyof LayerVisibility) => void;
   onToggleSize: (size: SizeCode) => void;
   onSelectPiece: (pieceId: string | null) => void;
@@ -164,6 +176,9 @@ export const CadCanvas = forwardRef<CadCanvasHandle, CadCanvasProps>(
       layers,
       visibleSizes,
       selectedPieceId,
+      userEnv,
+      autoSmooth,
+      onToggleAutoSmooth,
       onToggleLayer,
       onToggleSize,
       onSelectPiece,
@@ -172,6 +187,8 @@ export const CadCanvas = forwardRef<CadCanvasHandle, CadCanvasProps>(
   ) {
   const containerRef = useRef<HTMLDivElement>(null);
   const [viewportSize, setViewportSize] = useState({ width: 900, height: 640 });
+  const [hoveredPieceId, setHoveredPieceId] = useState<string | null>(null);
+  const [showDetailedCanvasLabels, setShowDetailedCanvasLabels] = useState(false);
 
   // Camera transform: screenX = worldX * scale + pan.x, screenY = worldY * scale + pan.y
   const [scale, setScale] = useState(0.36);
@@ -503,6 +520,7 @@ export const CadCanvas = forwardRef<CadCanvasHandle, CadCanvasProps>(
 
   const renderPieceMarkings = (piece: PatternPiece, color: string) => {
     const isSelected = selectedPieceId === piece.id;
+    const isHovered = hoveredPieceId === piece.id;
     const g = piece.grainline;
     const gAngle = Math.atan2(g.end.y - g.start.y, g.end.x - g.start.x);
     const arrowLen = roundMm(9 * invScale);
@@ -520,14 +538,6 @@ export const CadCanvas = forwardRef<CadCanvasHandle, CadCanvasProps>(
       return `${p1.x},${p1.y} ${roundMm(tip.x)},${roundMm(tip.y)} ${p2.x},${p2.y}`;
     };
 
-    const gMid = {
-      x: roundMm((g.start.x + g.end.x) / 2),
-      y: roundMm((g.start.y + g.end.y) / 2),
-    };
-    const isVerticalGrain = Math.abs(g.end.y - g.start.y) > Math.abs(g.end.x - g.start.x);
-    const gTextX = isVerticalGrain ? roundMm(gMid.x + 12 * invScale) : gMid.x;
-    const gTextY = isVerticalGrain ? gMid.y : roundMm(gMid.y - 8 * invScale);
-
     return (
       <g key={`markings-${piece.id}`}>
         {/* Internal paths (CF line, zipper slit) */}
@@ -542,7 +552,7 @@ export const CadCanvas = forwardRef<CadCanvasHandle, CadCanvasProps>(
           />
         ))}
 
-        {/* Grainline (Đường canh sợi) */}
+        {/* Grainline (Đường canh sợi — chỉ hiển thị mũi tên sạch, ẩn chữ CANH SỢI theo chuẩn rập thực tế) */}
         {layers.grainlines && (
           <g className="pointer-events-none">
             <line
@@ -569,22 +579,6 @@ export const CadCanvas = forwardRef<CadCanvasHandle, CadCanvasProps>(
               strokeLinecap="round"
               strokeLinejoin="round"
             />
-            <text
-              x={gTextX}
-              y={gTextY}
-              textAnchor="middle"
-              transform={
-                isVerticalGrain
-                  ? `rotate(-90 ${gTextX} ${gTextY})`
-                  : undefined
-              }
-              fontSize={roundMm(9.5 * invScale)}
-              fontWeight="600"
-              fill="#0F766E"
-              letterSpacing={roundMm(0.5 * invScale)}
-            >
-              CANH SỢI • GRAINLINE
-            </text>
           </g>
         )}
 
@@ -661,39 +655,60 @@ export const CadCanvas = forwardRef<CadCanvasHandle, CadCanvasProps>(
           </g>
         )}
 
-        {/* Piece identification annotation block */}
+        {/* Clean compact Piece Code on canvas (full detail description moved to bottom detail bar!) */}
         <g className="pointer-events-none">
           <text
             x={piece.labelAnchor.x}
-            y={piece.labelAnchor.y - 16 * invScale}
+            y={piece.labelAnchor.y - (showDetailedCanvasLabels ? 14 : 0) * invScale}
             textAnchor="middle"
-            fontSize={11.5 * invScale}
+            dominantBaseline="middle"
+            fontSize={(showDetailedCanvasLabels ? 11.5 : 11) * invScale}
             fontWeight="700"
-            fill={isSelected ? "#4F46E5" : "#0F172A"}
+            fontFamily="var(--font-jetbrains-mono), monospace"
+            fill={isSelected || isHovered ? "#4F46E5" : "#0F172A"}
             stroke="#FFFFFF"
             strokeWidth={4 * invScale}
             paintOrder="stroke"
           >
-            {piece.code} • {piece.name.toUpperCase()}
+            {showDetailedCanvasLabels
+              ? `${piece.code} • ${piece.name.toUpperCase()}`
+              : piece.code}
           </text>
-          <text
-            x={piece.labelAnchor.x}
-            y={piece.labelAnchor.y - 2 * invScale}
-            textAnchor="middle"
-            fontSize={9.5 * invScale}
-            fontWeight="500"
-            fontFamily="var(--font-jetbrains-mono), monospace"
-            fill={color}
-            stroke="#FFFFFF"
-            strokeWidth={3.5 * invScale}
-            paintOrder="stroke"
-          >
-            {piece.cutNote} • BASE {grading.baseSize}
-          </text>
+          {showDetailedCanvasLabels && (
+            <text
+              x={piece.labelAnchor.x}
+              y={piece.labelAnchor.y + 2 * invScale}
+              textAnchor="middle"
+              fontSize={9.5 * invScale}
+              fontWeight="500"
+              fontFamily="var(--font-jetbrains-mono), monospace"
+              fill={color}
+              stroke="#FFFFFF"
+              strokeWidth={3.5 * invScale}
+              paintOrder="stroke"
+            >
+              {piece.cutNote} • BASE {grading.baseSize}
+            </text>
+          )}
         </g>
       </g>
     );
   };
+
+  // Active inspected piece for the Bottom Piece Detail Bar (hovered -> selected -> first piece)
+  const inspectedPiece = useMemo(() => {
+    const pieces = baseEntry?.geometry.pieces ?? [];
+    if (pieces.length === 0) return null;
+    if (hoveredPieceId) {
+      const h = pieces.find((p) => p.id === hoveredPieceId);
+      if (h) return h;
+    }
+    if (selectedPieceId) {
+      const s = pieces.find((p) => p.id === selectedPieceId);
+      if (s) return s;
+    }
+    return pieces[0];
+  }, [baseEntry, hoveredPieceId, selectedPieceId]);
 
   return (
     <TooltipProvider delayDuration={200}>
@@ -841,8 +856,29 @@ export const CadCanvas = forwardRef<CadCanvasHandle, CadCanvasProps>(
                 })}
             </div>
 
-            {/* Individual CAD Layer toggles */}
+            {/* Auto-Smooth Curve Fairing Command + Individual CAD Layer toggles */}
             <div className="flex items-center gap-1">
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <button
+                    type="button"
+                    onClick={onToggleAutoSmooth}
+                    className={cn(
+                      "inline-flex items-center gap-1 rounded-md border px-2 py-1 text-[11px] font-semibold transition-colors cursor-pointer",
+                      autoSmooth
+                        ? "border-emerald-300 bg-emerald-50 text-emerald-700"
+                        : "border-[#E2E8F0] bg-white text-slate-500 hover:text-slate-700"
+                    )}
+                  >
+                    <Spline className="size-3" />
+                    Làm mượt
+                  </button>
+                </TooltipTrigger>
+                <TooltipContent>
+                  Tự động làm mượt đường cong C1/C2 sau khi chỉnh thông số (Auto-Smooth)
+                </TooltipContent>
+              </Tooltip>
+
               {(
                 [
                   { key: "cutLines", label: "Đường cắt", icon: Scissors },
@@ -870,6 +906,26 @@ export const CadCanvas = forwardRef<CadCanvasHandle, CadCanvasProps>(
                   </button>
                 );
               })}
+
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <button
+                    type="button"
+                    onClick={() => setShowDetailedCanvasLabels((v) => !v)}
+                    className={cn(
+                      "rounded-md border px-2 py-1 text-[11px] font-medium transition-colors cursor-pointer",
+                      showDetailedCanvasLabels
+                        ? "border-indigo-200 bg-indigo-50/80 text-[#4F46E5]"
+                        : "border-[#E2E8F0] bg-white text-slate-400 hover:text-slate-700"
+                    )}
+                  >
+                    Nhãn chi tiết
+                  </button>
+                </TooltipTrigger>
+                <TooltipContent>
+                  Bật/tắt chữ mô tả chi tiết trên rập (mặc định chỉ hiện mã gọn & hiển thị mô tả ở thanh dưới)
+                </TooltipContent>
+              </Tooltip>
             </div>
           </div>
         </div>
@@ -881,7 +937,7 @@ export const CadCanvas = forwardRef<CadCanvasHandle, CadCanvasProps>(
             className="absolute top-0 left-0 z-20 flex items-center justify-center border-r border-b border-[#E2E8F0] bg-slate-50 font-mono text-[9px] font-bold text-slate-500"
             style={{ width: RULER_SIZE, height: RULER_SIZE }}
           >
-            cm
+            {userEnv.unitSystem === "imperial" ? "in" : "cm"}
           </div>
 
           {/* Top Horizontal Ruler */}
@@ -911,7 +967,9 @@ export const CadCanvas = forwardRef<CadCanvasHandle, CadCanvasProps>(
                     fontFamily="var(--font-jetbrains-mono), monospace"
                     fill="#64748B"
                   >
-                    {roundCm(xMm / 10, 1)}
+                    {userEnv.unitSystem === "imperial"
+                      ? roundCm(mmToInches(xMm), 1)
+                      : roundCm(xMm / 10, 1)}
                   </text>
                   {midSx >= 0 && midSx <= canvasW && (
                     <line
@@ -967,7 +1025,9 @@ export const CadCanvas = forwardRef<CadCanvasHandle, CadCanvasProps>(
                     fill="#64748B"
                     transform={`rotate(-90 10 ${sy - 3})`}
                   >
-                    {roundCm(yMm / 10, 1)}
+                    {userEnv.unitSystem === "imperial"
+                      ? roundCm(mmToInches(yMm), 1)
+                      : roundCm(yMm / 10, 1)}
                   </text>
                   {midSy >= 0 && midSy <= canvasH && (
                     <line
@@ -1138,6 +1198,14 @@ export const CadCanvas = forwardRef<CadCanvasHandle, CadCanvasProps>(
                       return (
                         <g
                           key={`${entry.size}-${piece.id}`}
+                          onPointerEnter={() => {
+                            if (isBase) setHoveredPieceId(piece.id);
+                          }}
+                          onPointerLeave={() => {
+                            if (isBase && hoveredPieceId === piece.id) {
+                              setHoveredPieceId(null);
+                            }
+                          }}
                           onClick={(ev) => {
                             if (tool === "pan") {
                               ev.stopPropagation();
@@ -1271,13 +1339,16 @@ export const CadCanvas = forwardRef<CadCanvasHandle, CadCanvasProps>(
                   {(() => {
                     const mx = (measureA.x + activeMeasureEnd.x) / 2;
                     const my = (measureA.y + activeMeasureEnd.y) / 2 - 14 * invScale;
-                    const label = `${roundCm(activeMeasureDistMm / 10, 2)} cm (${activeMeasureDistMm.toFixed(2)} mm)`;
+                    const label =
+                      userEnv.unitSystem === "imperial"
+                        ? `${mmToInches(activeMeasureDistMm).toFixed(userEnv.precision)} in (${roundCm(activeMeasureDistMm / 10, 2)} cm)`
+                        : `${roundCm(activeMeasureDistMm / 10, userEnv.precision)} cm (${activeMeasureDistMm.toFixed(1)} mm)`;
                     return (
                       <g>
                         <rect
-                          x={mx - 88 * invScale}
+                          x={mx - 92 * invScale}
                           y={my - 11 * invScale}
-                          width={176 * invScale}
+                          width={184 * invScale}
                           height={22 * invScale}
                           rx={6 * invScale}
                           fill="#0F172A"
@@ -1314,34 +1385,94 @@ export const CadCanvas = forwardRef<CadCanvasHandle, CadCanvasProps>(
             </span>
             <span className="inline-flex items-center gap-1.5">
               <span className="h-0.5 w-4 bg-[#0F766E]" />
-              Canh sợi (Grainline)
+              Canh sợi
             </span>
             <span className="inline-flex items-center gap-1.5">
               <span className="size-2 rounded-full bg-[#7C3AED]" />
-              Dấu bấm (Notch)
+              Dấu bấm
             </span>
           </div>
         </div>
 
-        {/* Bottom CAD Status Bar */}
+        {/* Dedicated Bottom Piece Detail Description Frame (per pattern-maker request!) */}
+        {inspectedPiece && (() => {
+          const matCode = getPieceMaterialCode(inspectedPiece);
+          const matMeta = MATERIAL_GROUP_META[matCode];
+          return (
+            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-indigo-200/80 bg-indigo-50/45 px-3 py-1.5 text-[11px]">
+              <div className="flex flex-wrap items-center gap-2 min-w-0">
+                <span className="inline-flex items-center gap-1 rounded bg-[#4F46E5] px-1.5 py-0.5 font-mono text-[10px] font-bold text-white">
+                  <Info className="size-3" />
+                  {inspectedPiece.code}
+                </span>
+                <span className="font-semibold text-[#0F172A] truncate">
+                  {inspectedPiece.name}
+                </span>
+                <span className="hidden xl:inline text-slate-500 text-[10.5px]">
+                  ({inspectedPiece.englishName})
+                </span>
+                <span
+                  className={cn(
+                    "rounded border px-1.5 py-0.5 font-mono text-[10px] font-semibold",
+                    matMeta.bgClass
+                  )}
+                >
+                  {inspectedPiece.fabricGroup ?? matMeta.shortLabel}
+                </span>
+                <span className="rounded border border-[#E2E8F0] bg-white px-1.5 py-0.5 font-mono text-[10px] font-semibold text-slate-700">
+                  {inspectedPiece.cutNote} • BASE {grading.baseSize}
+                </span>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-3 font-mono text-[10.5px] text-slate-600 tabular-nums shrink-0">
+                <span>
+                  KT:{" "}
+                  <strong className="text-[#0F172A]">
+                    {formatMm(inspectedPiece.metrics.widthMm, userEnv, 1)} ×{" "}
+                    {formatMm(inspectedPiece.metrics.heightMm, userEnv, 1)}
+                  </strong>
+                </span>
+                <span>
+                  Chu vi may:{" "}
+                  <strong className="text-[#4F46E5]">
+                    {formatMm(inspectedPiece.metrics.sewPerimeterMm, userEnv)}
+                  </strong>
+                </span>
+                <span>
+                  Bấm:{" "}
+                  <strong className="text-[#0F172A]">
+                    {inspectedPiece.notches.length}
+                  </strong>
+                </span>
+                <span className="hidden sm:inline">
+                  DT:{" "}
+                  <strong className="text-[#0F172A]">
+                    {roundCm(inspectedPiece.metrics.areaMm2 / 1_000_000, 3)} m²
+                  </strong>
+                </span>
+              </div>
+            </div>
+          );
+        })()}
+
+        {/* Bottom CAD Coordinate & Status Bar */}
         <div className="flex items-center justify-between border-t border-[#E2E8F0] bg-white px-3 py-1.5 text-[11px] text-slate-500">
           <div className="flex items-center gap-4 font-mono tabular-nums">
             <span>
               X:{" "}
               <strong className="text-[#0F172A]">
-                {cursorWorld ? `${cursorWorld.x.toFixed(2)} mm` : "—"}
+                {cursorWorld ? formatMm(cursorWorld.x, userEnv) : "—"}
               </strong>
             </span>
             <span>
               Y:{" "}
               <strong className="text-[#0F172A]">
-                {cursorWorld ? `${cursorWorld.y.toFixed(2)} mm` : "—"}
+                {cursorWorld ? formatMm(cursorWorld.y, userEnv) : "—"}
               </strong>
             </span>
             {cursorWorld && (
               <span className="hidden sm:inline text-slate-400">
-                ({roundCm(cursorWorld.x / 10, 2)} cm,{" "}
-                {roundCm(cursorWorld.y / 10, 2)} cm)
+                ({cursorWorld.x.toFixed(1)} mm, {cursorWorld.y.toFixed(1)} mm)
               </span>
             )}
           </div>
@@ -1349,10 +1480,11 @@ export const CadCanvas = forwardRef<CadCanvasHandle, CadCanvasProps>(
             <span className="hidden md:inline text-slate-400">
               {tool === "measure"
                 ? "Click 2 điểm để đo khoảng cách • ESC để xóa"
-                : "Cuộn chuột để Zoom • Kéo chuột để Pan • Click mảnh để chọn"}
+                : "Di chuột / Click mảnh để xem mô tả chi tiết bên trên • Cuộn để Zoom"}
             </span>
             <span className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-slate-600">
-              {baseEntry?.geometry.pieces.length ?? 0} mảnh rập • 0.01 mm
+              {baseEntry?.geometry.pieces.length ?? 0} mảnh rập •{" "}
+              {userEnv.unitSystem === "imperial" ? "Imperial (in)" : "Metric (cm)"}
             </span>
           </div>
         </div>

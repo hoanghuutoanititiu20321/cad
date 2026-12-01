@@ -457,3 +457,177 @@ export function mergeBoundingBoxes(boxes: BoundingBox[]): BoundingBox {
     height: roundMm(maxY - minY),
   };
 }
+
+/**
+ * Convert an ordered chain of vertices [p0, p1, ..., pn] into C1-continuous,
+ * kink-free cubic Bezier segments (centripetal Catmull-Rom fairing).
+ * Assumes the pen is already at `points[0]` (emits `C` segments from `points[0]` to `points[n-1]`).
+ */
+export function catmullRomChainToBeziers(
+  points: Point2D[],
+  tension = 0.34
+): PathSegment[] {
+  const n = points.length;
+  if (n < 2) return [];
+  if (n === 2) {
+    return [{ type: "L", to: pt(points[1].x, points[1].y) }];
+  }
+
+  // Compute smooth unit tangent vector at each vertex weighted by adjacent chord lengths
+  const tangents: Point2D[] = [];
+  for (let i = 0; i < n; i++) {
+    let tx: number;
+    let ty: number;
+    if (i === 0) {
+      // Natural end tangent slightly steered toward chord p0->p2 for smooth start
+      const d01x = points[1].x - points[0].x;
+      const d01y = points[1].y - points[0].y;
+      const d12x = points[2].x - points[1].x;
+      const d12y = points[2].y - points[1].y;
+      const l01 = Math.hypot(d01x, d01y) || 1;
+      const l12 = Math.hypot(d12x, d12y) || 1;
+      tx = (d01x / l01) * 0.85 - (d12x / l12) * 0.15;
+      ty = (d01y / l01) * 0.85 - (d12y / l12) * 0.15;
+    } else if (i === n - 1) {
+      const dPrevX = points[n - 1].x - points[n - 2].x;
+      const dPrevY = points[n - 1].y - points[n - 2].y;
+      const dPrev2X = points[n - 2].x - points[n - 3].x;
+      const dPrev2Y = points[n - 2].y - points[n - 3].y;
+      const l1 = Math.hypot(dPrevX, dPrevY) || 1;
+      const l2 = Math.hypot(dPrev2X, dPrev2Y) || 1;
+      tx = (dPrevX / l1) * 0.85 - (dPrev2X / l2) * 0.15;
+      ty = (dPrevY / l1) * 0.85 - (dPrev2Y / l2) * 0.15;
+    } else {
+      // Weighted harmonic direction prevents cusps when span lengths differ sharply (e.g. hip-thigh vs thigh-knee!)
+      const vInX = points[i].x - points[i - 1].x;
+      const vInY = points[i].y - points[i - 1].y;
+      const vOutX = points[i + 1].x - points[i].x;
+      const vOutY = points[i + 1].y - points[i].y;
+      const lIn = Math.hypot(vInX, vInY) || 1;
+      const lOut = Math.hypot(vOutX, vOutY) || 1;
+      // Blend normalized incoming & outgoing unit directions -> exact bisector tangent (C1 smooth!)
+      tx = vInX / lIn + vOutX / lOut;
+      ty = vInY / lIn + vOutY / lOut;
+    }
+    const tLen = Math.hypot(tx, ty) || 1;
+    tangents.push({ x: tx / tLen, y: ty / tLen });
+  }
+
+  const segments: PathSegment[] = [];
+  const k = Math.max(0.1, Math.min(0.42, tension));
+  for (let i = 0; i < n - 1; i++) {
+    const a = points[i];
+    const b = points[i + 1];
+    const chord = Math.hypot(b.x - a.x, b.y - a.y);
+    const h = chord * k;
+    const cp1 = pt(a.x + tangents[i].x * h, a.y + tangents[i].y * h);
+    const cp2 = pt(b.x - tangents[i + 1].x * h, b.y - tangents[i + 1].y * h);
+    segments.push({ type: "C", cp1, cp2, to: pt(b.x, b.y) });
+  }
+  return segments;
+}
+
+/**
+ * Offset an open polyline chain smoothly by `offsetMm` along averaged vertex normals.
+ * `side = 1` shifts toward the left-hand normal (-dy, dx); `side = -1` shifts toward (dy, -dx).
+ */
+export function offsetPolylineChain(
+  points: Point2D[],
+  offsetMm: number,
+  side: 1 | -1
+): Point2D[] {
+  const n = points.length;
+  if (n === 0) return [];
+  if (n === 1) return [pt(points[0].x, points[0].y)];
+
+  const segNormals: Point2D[] = [];
+  for (let i = 0; i < n - 1; i++) {
+    const dx = points[i + 1].x - points[i].x;
+    const dy = points[i + 1].y - points[i].y;
+    const len = Math.hypot(dx, dy) || 1;
+    segNormals.push({
+      x: (side * -dy) / len,
+      y: (side * dx) / len,
+    });
+  }
+
+  const out: Point2D[] = [];
+  for (let i = 0; i < n; i++) {
+    let nx: number;
+    let ny: number;
+    if (i === 0) {
+      nx = segNormals[0].x;
+      ny = segNormals[0].y;
+    } else if (i === n - 1) {
+      nx = segNormals[n - 2].x;
+      ny = segNormals[n - 2].y;
+    } else {
+      const a = segNormals[i - 1];
+      const b = segNormals[i];
+      const mx = a.x + b.x;
+      const my = a.y + b.y;
+      const mLen = Math.hypot(mx, my) || 1;
+      // Miter scale clamped to 1.25x so acute bends never spike
+      const cosHalf = Math.max(0.8, (a.x * mx + a.y * my) / mLen);
+      const scale = 1 / cosHalf;
+      nx = (mx / mLen) * scale;
+      ny = (my / mLen) * scale;
+    }
+    out.push(pt(points[i].x + nx * offsetMm, points[i].y + ny * offsetMm));
+  }
+  return out;
+}
+
+/**
+ * Auto-smooth a VectorPath by rounding shallow obtuse L-to-L seam kinks (125°..176°)
+ * into smooth cubic Bezier transitions while preserving sharp structural corners (< 115°).
+ */
+export function autoFairVectorPath(path: VectorPath, filletRatio = 0.22): VectorPath {
+  const segs = path.segments;
+  if (segs.length < 4) return path;
+
+  const out: PathSegment[] = [];
+  let curr: Point2D = { x: 0, y: 0 };
+
+  for (let i = 0; i < segs.length; i++) {
+    const seg = segs[i];
+    if (seg.type === "M") {
+      curr = seg.to;
+      out.push(seg);
+      continue;
+    }
+    if (seg.type === "L" && i + 1 < segs.length && segs[i + 1].type === "L") {
+      const nextSeg = segs[i + 1] as { type: "L"; to: Point2D };
+      const p0 = curr;
+      const p1 = seg.to;
+      const p2 = nextSeg.to;
+      const v1x = p0.x - p1.x;
+      const v1y = p0.y - p1.y;
+      const v2x = p2.x - p1.x;
+      const v2y = p2.y - p1.y;
+      const l1 = Math.hypot(v1x, v1y);
+      const l2 = Math.hypot(v2x, v2y);
+      if (l1 > 18 && l2 > 18) {
+        const dot = (v1x * v2x + v1y * v2y) / (l1 * l2);
+        const angleDeg = (Math.acos(Math.max(-1, Math.min(1, dot))) * 180) / Math.PI;
+        // Only smooth obtuse seam kinks (122°..177°), keep 90° hem/waist/cuff corners sharp!
+        if (angleDeg >= 122 && angleDeg <= 177) {
+          const r = Math.min(l1, l2) * filletRatio;
+          const a = pt(p1.x + (v1x / l1) * r, p1.y + (v1y / l1) * r);
+          const b = pt(p1.x + (v2x / l2) * r, p1.y + (v2y / l2) * r);
+          const cp1 = lerpPoint(a, p1, 0.62);
+          const cp2 = lerpPoint(b, p1, 0.62);
+          out.push({ type: "L", to: a });
+          out.push({ type: "C", cp1, cp2, to: b });
+          curr = b;
+          continue;
+        }
+      }
+    }
+    out.push(seg);
+    if ("to" in seg && seg.to) {
+      curr = seg.to;
+    }
+  }
+  return { ...path, segments: out };
+}

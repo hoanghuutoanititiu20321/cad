@@ -67,6 +67,13 @@ const FORMAT_OPTIONS: Array<{
     icon: FileCode2,
   },
   {
+    id: "plt",
+    title: "Plotter HPGL / PLT (1:1)",
+    subtitle: "In trực tiếp máy vẽ sơ đồ Gerber Infinity, Algotex, Lectra, Graphtec (40 u/mm)",
+    badge: "HPGL .PLT",
+    icon: Printer,
+  },
+  {
     id: "pdf-a0",
     title: "PDF Khổ lớn A0",
     subtitle: "In máy vẽ sơ đồ 1:1 kèm ô vuông kiểm chuẩn 50×50 mm",
@@ -83,7 +90,7 @@ const FORMAT_OPTIONS: Array<{
   {
     id: "zip",
     title: "Gói Tech Pack đầy đủ",
-    subtitle: "Gồm file DXF + PDF A0 + PDF A4 + Bảng tọa độ nhảy size (.CSV)",
+    subtitle: "Gồm file DXF + HPGL .PLT + PDF A0 + PDF A4 + Bảng tọa độ (.CSV)",
     badge: ".ZIP Bundle",
     icon: Archive,
   },
@@ -193,7 +200,7 @@ export function ExportModal({
       const blob = await response.blob();
       const filename =
         response.headers.get("X-Export-Filename") ??
-        `pattern-${selectedSizes.join("-")}.${format === "zip" ? "zip" : format === "dxf" ? "dxf" : "pdf"}`;
+        `pattern-${selectedSizes.join("-")}.${format === "zip" ? "zip" : format === "dxf" ? "dxf" : format === "plt" ? "plt" : "pdf"}`;
 
       const url = URL.createObjectURL(blob);
       const a = document.createElement("a");
@@ -590,9 +597,11 @@ export function ExportModal({
                         ? "Tải gói Tech Pack (.ZIP)"
                         : format === "dxf"
                           ? `Tải file DXF (${unit})`
-                          : format === "pdf-a0"
-                            ? "Tải file PDF A0 (1:1)"
-                            : "Tải file PDF A4 ghép trang"}
+                          : format === "plt"
+                            ? "Tải file Plotter .PLT (HPGL)"
+                            : format === "pdf-a0"
+                              ? "Tải file PDF A0 (1:1)"
+                              : "Tải file PDF A4 ghép trang"}
                     </>
                   )}
                 </Button>

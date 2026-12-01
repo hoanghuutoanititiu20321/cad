@@ -3,6 +3,7 @@ import { parseCircleSkirtParams, WAISTBAND_HEIGHT_CM } from "@/templates/circle-
 import { parseBaggyJeanParams } from "@/templates/baggy-jean/schema";
 import { parseBomberJacketParams } from "@/templates/bomber-jacket/schema";
 import { parseColorblockPoloParams } from "@/templates/colorblock-polo/schema";
+import { parseKnitLoungeSetParams } from "@/templates/knit-lounge-set/schema";
 import {
   getMannequinBodySpec,
   type BodyMeasurementStandard,
@@ -31,7 +32,7 @@ export interface FabricDrapePreset {
   metalness: number;
   /** 0.75 = soft fluid silk drape, 1.0 = medium cotton, 1.25 = crisp denim/twill */
   stiffness: number;
-  category: "general" | "denim" | "fleece" | "polo";
+  category: "general" | "denim" | "fleece" | "polo" | "knit";
 }
 
 export const FABRIC_PRESETS: FabricDrapePreset[] = [
@@ -207,6 +208,47 @@ export const FABRIC_PRESETS: FabricDrapePreset[] = [
     metalness: 0.01,
     stiffness: 1.0,
     category: "polo",
+  },
+  // Soft Cotton Knit Loungewear Presets (MẪU E312 — Đồ bộ thun nữ)
+  {
+    id: "e312-lilac-knit",
+    name: "E312 Tím Pastel (Thun Cotton)",
+    color: "#9C89B8",
+    seamColor: "#F5F0E6",
+    roughness: 0.9,
+    metalness: 0.01,
+    stiffness: 0.86,
+    category: "knit",
+  },
+  {
+    id: "e312-sage-knit",
+    name: "E312 Xanh Bơ Sage (Borip)",
+    color: "#7F9C8B",
+    seamColor: "#F7F4EC",
+    roughness: 0.9,
+    metalness: 0.01,
+    stiffness: 0.86,
+    category: "knit",
+  },
+  {
+    id: "e312-dusty-rose",
+    name: "E312 Hồng Đỗ (Soft Knit)",
+    color: "#C48B9F",
+    seamColor: "#FFF7F0",
+    roughness: 0.9,
+    metalness: 0.01,
+    stiffness: 0.86,
+    category: "knit",
+  },
+  {
+    id: "e312-navy-knit",
+    name: "E312 Xanh Than (Cotton 4C)",
+    color: "#253958",
+    seamColor: "#F5F0E6",
+    roughness: 0.9,
+    metalness: 0.01,
+    stiffness: 0.88,
+    category: "knit",
   },
   {
     id: "haze-royal",
@@ -1820,6 +1862,197 @@ export function buildColorblockPolo3D(
       detailLabel: p.diagonalColorblock
         ? `HAZE026-028 • Phối chéo 4 màu liền vai (${buttonCount} nút trụ)`
         : `HAZE026 Polo • Ngực ${p.chest} cm (${buttonCount} nút trụ)`,
+    },
+  };
+}
+
+/**
+ * 5. REAL-TIME 3D MẪU E312 — WOMEN'S KNIT LOUNGEWEAR SET (Full Top + Lounge Pants Simultaneously!)
+ * - Soft V-neck long-sleeve knit top with cream contrast neck binding & delicate front bow tie
+ * - Matching relaxed straight elastic-waist knit lounge pants draped smoothly down both legs
+ */
+export function buildKnitLoungeSet3D(
+  rawParams: ParamValues,
+  stiffness = 0.86,
+  category: MannequinCategory = "women",
+  sizeCode = "M"
+): Garment3DBuildResult {
+  const p = parseKnitLoungeSetParams(rawParams);
+  const body = getMannequinBodySpec(category, sizeCode);
+  const lm = getMannequinLandmarks(body, category);
+
+  // 1. V-Neck Long-Sleeve Knit Top
+  const yHSP = lm.yNeckBase + 0.4;
+  const yShoulderTip = lm.yShoulder;
+  const yArmpit = lm.yArmpit;
+  const topLen = Math.min(72, Math.max(46, p.topLength * 0.94));
+  const yTopHem = yHSP - topLen;
+
+  const mBust = bodyBaseProfileAtY(lm.yBust, body, category);
+  const mHip = bodyBaseProfileAtY(lm.yHip, body, category);
+  const mSh = bodyBaseProfileAtY(lm.yShoulder - 1.5, body, category);
+  const mNeck = bodyBaseProfileAtY(lm.yNeckMid, body, category);
+  const skRef = getMannequinArmSkeleton(body, category, 1);
+
+  const rxChest = Math.max(mBust.rx + 2.3, (p.chest / (2 * Math.PI)) * 1.06);
+  const rzChest = Math.max(mBust.rz + 2.2, Math.min(mBust.rz + 2.9, (p.chest / (2 * Math.PI)) * 0.74));
+  // Ensure the lounge top hem glides cleanly OVER the elastic-waist pants hip with zero poke-through!
+  const rxBottom = Math.max(rxChest * 1.08, mHip.rx + 3.8);
+  const rzBottom = Math.max(rzChest * 1.1, mHip.rz + 3.8);
+  const halfShoulder = Math.min(rxChest + 0.8, Math.max(mSh.rx + 1.2, Math.abs(skRef.deltoidOuter.x) + 0.35));
+  const shoulderDepth = Math.max(mSh.rz + 1.7, rzChest * 0.85);
+  const rNeckX = Math.max(mNeck.rx + 1.1, Math.min(mNeck.rx + 2.2, p.shoulder * 0.21));
+  const rNeckZ = Math.max(mNeck.rz + 0.9, rNeckX * 0.96);
+
+  const torsoCfg: UpperTorsoConfig = {
+    yBottom: yTopHem,
+    yArmpit,
+    yShoulderTip,
+    yHSP,
+    frontNeckDrop: Math.min(13.5, Math.max(7.0, p.vNeckDrop * 0.74)),
+    backNeckDrop: 2.0,
+    rxBottom,
+    rzBottom,
+    rxChest,
+    rzChest,
+    halfShoulder,
+    shoulderDepth,
+    rNeckX,
+    rNeckZ,
+    blousonPuff: 0.4,
+    body,
+    category,
+  };
+
+  const topTorsoGeo = buildLoftedTubeGeometry(
+    96,
+    48,
+    (theta, v) => sampleFullShoulderTorso(torsoCfg, theta, v),
+    false
+  );
+
+  const skL = getMannequinArmSkeleton(body, category, -1);
+  const fullArmLen = skL.upperLen + skL.forearmLen;
+  const sleeveLen = Math.min(fullArmLen * 0.98, Math.max(22, p.sleeveLength * 0.94));
+  const rBicep = Math.max(skL.rBicep + 1.55, Math.min(6.8, (p.chest * 0.16) / Math.PI));
+  const rCuff = Math.max(skL.rWrist + 1.1, Math.min(rBicep * 0.85, p.cuffOpening / (2 * Math.PI)));
+
+  const leftSleeve = buildSculptedSetInSleeve({
+    side: -1,
+    body,
+    category,
+    halfShoulder,
+    yShoulderTip,
+    yArmpit,
+    sleeveLengthCm: sleeveLen,
+    rBicepCm: rBicep,
+    rEndCm: rCuff,
+    isShortSleeve: false,
+    lengthSegs: 36,
+  });
+  const rightSleeve = buildSculptedSetInSleeve({
+    side: 1,
+    body,
+    category,
+    halfShoulder,
+    yShoulderTip,
+    yArmpit,
+    sleeveLengthCm: sleeveLen,
+    rBicepCm: rBicep,
+    rEndCm: rCuff,
+    isShortSleeve: false,
+    lengthSegs: 36,
+  });
+
+  // 2. Matching Relaxed Straight Elastic-Waist Knit Lounge Pants (tucked smoothly inside top hem with zero clipping!)
+  const pantParams: ParamValues = {
+    waist: Math.max(60, p.waist * 0.92),
+    hip: Math.max(82, p.hip * 0.92),
+    thigh: p.thigh,
+    knee: (p.thigh + p.hemOpening) * 0.5,
+    hemOpening: p.hemOpening,
+    inseam: Math.max(58, p.pantLength - p.crotchDepth),
+    frontRise: Math.max(20, p.crotchDepth * 0.92),
+    backRise: Math.max(28, p.crotchDepth * 0.92 + 9),
+    waistbandHeight: p.waistbandHeight,
+    waistbandType: "straight",
+  };
+  const pants3D = buildBaggyJean3D(pantParams, stiffness, category, sizeCode);
+
+  // Merge Top Torso + Sleeves + Lounge Pants into unified soft-knit primary garment
+  const primaryGeometry = mergeSimpleBufferGeometries([
+    topTorsoGeo,
+    leftSleeve.geometry,
+    rightSleeve.geometry,
+    pants3D.primaryGeometry,
+  ]);
+
+  // 3. Contrast Cream V-Neck Binding Trim & Front Bow Tie Ribbon (`extraParts`)
+  const neckBindGeo = buildLoftedTubeGeometry(
+    64,
+    8,
+    (theta, v) => {
+      const basePt = sampleFullShoulderTorso(torsoCfg, theta, 1.0 - v * 0.024, 0.36);
+      return basePt;
+    },
+    false
+  );
+
+  // Delicate Front V-Neck Bow Tie Ribbons (2 small symmetric ribbon loops + hanging tails at V-point!)
+  const vPt = sampleFullShoulderTorso(torsoCfg, Math.PI / 2, 0.985, 0.52);
+  const bowParts: THREE.BufferGeometry[] = [neckBindGeo];
+  for (const s of [-1, 1]) {
+    const loop = new THREE.TorusGeometry(1.5, 0.34, 8, 18);
+    loop.scale(1.35, 0.65, 0.55);
+    loop.rotateZ(s * 0.25);
+    loop.translate(vPt.x + s * 1.9, vPt.y - 0.3, vPt.z + 0.45);
+    bowParts.push(loop);
+
+    const tail = new THREE.BoxGeometry(0.65, 6.2, 0.2);
+    tail.rotateZ(s * -0.18);
+    tail.translate(vPt.x + s * 0.9, vPt.y - 3.2, vPt.z + 0.5);
+    bowParts.push(tail);
+  }
+  const knot = new THREE.SphereGeometry(0.62, 12, 10);
+  knot.translate(vPt.x, vPt.y - 0.2, vPt.z + 0.6);
+  bowParts.push(knot);
+
+  const contrastTrimGeo = mergeSimpleBufferGeometries(bowParts);
+
+  // Clean subtle top-hem stitch line (keeps hidden waistband lines under shirt clean!)
+  const topHemPts: THREE.Vector3[] = [];
+  for (let i = 0; i <= 64; i++) {
+    topHemPts.push(sampleFullShoulderTorso(torsoCfg, (i / 64) * Math.PI * 2, 0.015, 0.14));
+  }
+  const hemSegs: number[] = [];
+  for (let i = 0; i < topHemPts.length - 1; i++) {
+    hemSegs.push(
+      topHemPts[i].x, topHemPts[i].y, topHemPts[i].z,
+      topHemPts[i + 1].x, topHemPts[i + 1].y, topHemPts[i + 1].z
+    );
+  }
+  const seamLinesGeometry = new THREE.BufferGeometry();
+  seamLinesGeometry.setAttribute("position", new THREE.Float32BufferAttribute(hemSegs, 3));
+
+  return {
+    primaryGeometry,
+    waistbandGeometry: new THREE.BufferGeometry(),
+    extraParts: [
+      {
+        geometry: contrastTrimGeo,
+        color: "#F7F3EA",
+        roughness: 0.82,
+        metalness: 0.01,
+      },
+    ],
+    seamLinesGeometry,
+    hardwareGeometry: null,
+    primaryTextureKind: "woven",
+    waistbandTextureKind: "woven",
+    metrics: {
+      waistElevationCm: Math.round(lm.yWaist * 10) / 10,
+      hemElevationCm: pants3D.metrics.hemElevationCm,
+      detailLabel: `MẪU E312 Đồ bộ thun nữ • Áo cổ tim nơ (Ngực ${p.chest} cm) + Quần suông (Dài ${p.pantLength} cm)`,
     },
   };
 }

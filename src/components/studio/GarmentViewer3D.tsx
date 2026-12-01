@@ -23,6 +23,7 @@ import {
   buildBomberJacket3D,
   buildCircleSkirt3D,
   buildColorblockPolo3D,
+  buildKnitLoungeSet3D,
   buildRealisticMannequinMeta,
   FABRIC_PRESETS,
 } from "@/lib/cad/drape3d";
@@ -56,6 +57,7 @@ export function GarmentViewer3D({
   const isJean = templateId === "baggy-jean";
   const isBomber = templateId === "bomber-jacket";
   const isPolo = templateId === "colorblock-polo";
+  const isKnitSet = templateId === "knit-lounge-set";
   const isTopGarment = isBomber || isPolo;
   const [previewSize, setPreviewSize] = useState<SizeCode>(activeBaseSize);
   const [mannequinCategory, setMannequinCategory] =
@@ -65,6 +67,7 @@ export function GarmentViewer3D({
     "baggy-jean": "sh3790-mstone",
     "bomber-jacket": "maroon-fleece",
     "colorblock-polo": "haze026-bottle",
+    "knit-lounge-set": "e312-lilac-knit",
   });
   const [showMannequin, setShowMannequin] = useState(true);
   const [showSeams, setShowSeams] = useState(true);
@@ -101,9 +104,11 @@ export function GarmentViewer3D({
         ? "fleece"
         : isPolo
           ? "polo"
-          : "general";
+          : isKnitSet
+            ? "knit"
+            : "general";
     return FABRIC_PRESETS.filter((f) => f.category === cat);
-  }, [isBomber, isJean, isPolo]);
+  }, [isBomber, isJean, isKnitSet, isPolo]);
 
   const activeFabricId =
     fabricByTemplate[templateId] ?? availableFabrics[0].id;
@@ -382,14 +387,21 @@ export function GarmentViewer3D({
               mannequinCategory,
               sizeEntry.size
             )
-          : buildCircleSkirt3D(
-              sizeEntry.params,
-              selectedFabric.stiffness,
-              mannequinCategory,
-              sizeEntry.size
-            );
+          : isKnitSet
+            ? buildKnitLoungeSet3D(
+                sizeEntry.params,
+                selectedFabric.stiffness,
+                mannequinCategory,
+                sizeEntry.size
+              )
+            : buildCircleSkirt3D(
+                sizeEntry.params,
+                selectedFabric.stiffness,
+                mannequinCategory,
+                sizeEntry.size
+              );
     return { mannequin, garment };
-  }, [isBomber, isJean, isPolo, mannequinCategory, selectedFabric.stiffness, sizeEntry]);
+  }, [isBomber, isJean, isKnitSet, isPolo, mannequinCategory, selectedFabric.stiffness, sizeEntry]);
 
   // Load real artist-sculpted CC0 MakeHuman GLB model for active category (cached in memory!)
   useEffect(() => {
@@ -810,7 +822,9 @@ export function GarmentViewer3D({
                 ? "Vải Nỉ Fleece:"
                 : isPolo
                   ? "Màu Chính Polo:"
-                  : "Chất vải:"}
+                  : isKnitSet
+                    ? "Vải Thun E312:"
+                    : "Chất vải:"}
           </span>
           <div className="flex items-center gap-1.5">
             {availableFabrics.map((fab) => {
@@ -904,6 +918,22 @@ export function GarmentViewer3D({
                 {sizeEntry.measurements.shoulderCm} • Dài CB{" "}
                 {sizeEntry.measurements.bodyLengthCm} • Tay ngắn{" "}
                 {sizeEntry.measurements.sleeveLengthCm} cm
+              </span>
+            </>
+          ) : isKnitSet ? (
+            <>
+              <span>
+                MẪU E312 Size{" "}
+                <strong className="font-mono text-[#4F46E5]">
+                  {sizeEntry.size}
+                </strong>
+              </span>
+              <span className="text-slate-300">|</span>
+              <span className="font-mono">
+                Ngực {sizeEntry.measurements.chestCm} • Dài áo{" "}
+                {sizeEntry.measurements.bodyLengthCm} • Mông{" "}
+                {sizeEntry.measurements.hipCm} • Dài quần{" "}
+                {sizeEntry.measurements.outseamCm} cm
               </span>
             </>
           ) : (

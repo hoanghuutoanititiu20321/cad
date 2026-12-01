@@ -1,9 +1,12 @@
 "use client";
 
-import React from "react";
+import React, { useState } from "react";
 import {
   AlertTriangle,
+  ArrowLeftRight,
   Calculator,
+  ChevronDown,
+  ChevronRight,
   RotateCcw,
   SlidersHorizontal,
   UserCheck,
@@ -11,6 +14,14 @@ import {
 import {
   getMannequinBodySpec,
 } from "@/lib/cad/bodyStandards";
+import {
+  cmToInches,
+  inchesToCm,
+  metersToYards,
+  roundTo,
+  yardsToMeters,
+  type UserEnvSettings,
+} from "@/lib/cad/units";
 import type {
   FormulaItem,
   ParamField,
@@ -22,6 +33,7 @@ import type {
 import { getBaggyJeanDefaults } from "@/templates/baggy-jean/schema";
 import { BOMBER_89865_PRESETS } from "@/templates/bomber-jacket/schema";
 import { HAZE026_PRESETS } from "@/templates/colorblock-polo/schema";
+import { E312_PRESETS } from "@/templates/knit-lounge-set/schema";
 import { SIZE_DEFINITIONS } from "@/templates/circle-skirt/grading";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
@@ -43,11 +55,13 @@ interface ParameterPanelProps {
   schema: TemplateSchema;
   values: ParamValues;
   baseSize: SizeCode;
+  userEnv: UserEnvSettings;
   formulas: FormulaItem[];
   warnings: string[];
   onChange: (key: string, value: ParamValue) => void;
   onApplyPreset: (patch: Partial<ParamValues>) => void;
   onBaseSizeChange: (size: SizeCode) => void;
+  onUserEnvChange: (next: UserEnvSettings) => void;
   onReset: () => void;
 }
 
@@ -56,18 +70,36 @@ export function ParameterPanel({
   schema,
   values,
   baseSize,
+  userEnv,
   formulas,
   warnings,
   onChange,
   onApplyPreset,
   onBaseSizeChange,
+  onUserEnvChange,
   onReset,
 }: ParameterPanelProps) {
+  const [showConverter, setShowConverter] = useState(false);
+  const [convYards, setConvYards] = useState("1.00");
+  const [convMeters, setConvMeters] = useState("0.914");
+  const [expandedAdvanced, setExpandedAdvanced] = useState<Record<string, boolean>>({});
+
+  const isImperial = userEnv.unitSystem === "imperial";
+
   const renderField = (field: ParamField) => {
     const current = values[field.key] ?? field.defaultValue;
 
     if (field.type === "number") {
-      const numVal = Number(current);
+      const rawNum = Number(current);
+      const convertCm = isImperial && field.unit === "cm";
+      const displayUnit = convertCm ? "in" : field.unit;
+      const displayVal = convertCm
+        ? roundTo(cmToInches(rawNum), userEnv.precision)
+        : roundTo(rawNum, userEnv.precision);
+      const displayMin = convertCm ? roundTo(cmToInches(field.min), 2) : field.min;
+      const displayMax = convertCm ? roundTo(cmToInches(field.max), 2) : field.max;
+      const displayStep = convertCm ? roundTo(cmToInches(field.step), 2) || 0.1 : field.step;
+
       return (
         <div key={field.key} className="space-y-2">
           <div className="flex items-center justify-between gap-2">
@@ -78,14 +110,15 @@ export function ParameterPanel({
               <Input
                 id={`param-${field.key}`}
                 type="number"
-                value={numVal}
-                min={field.min}
-                max={field.max}
-                step={field.step}
+                value={displayVal}
+                min={displayMin}
+                max={displayMax}
+                step={displayStep}
                 onChange={(e) => {
                   const parsed = parseFloat(e.target.value);
                   if (!Number.isNaN(parsed)) {
-                    onChange(field.key, parsed);
+                    const cmVal = convertCm ? roundTo(inchesToCm(parsed), 2) : parsed;
+                    onChange(field.key, cmVal);
                   }
                 }}
                 onBlur={(e) => {
@@ -93,22 +126,20 @@ export function ParameterPanel({
                   if (Number.isNaN(parsed)) {
                     onChange(field.key, field.defaultValue);
                   } else {
-                    const clamped = Math.min(
-                      field.max,
-                      Math.max(field.min, parsed)
-                    );
+                    const cmVal = convertCm ? roundTo(inchesToCm(parsed), 2) : parsed;
+                    const clamped = Math.min(field.max, Math.max(field.min, cmVal));
                     onChange(field.key, clamped);
                   }
                 }}
                 className="h-7 w-18 px-2 text-right font-mono text-xs font-semibold tabular-nums"
               />
               <span className="w-6 text-[11px] font-medium text-slate-500">
-                {field.unit}
+                {displayUnit}
               </span>
             </div>
           </div>
           <Slider
-            value={[Math.min(field.max, Math.max(field.min, numVal))]}
+            value={[Math.min(field.max, Math.max(field.min, rawNum))]}
             min={field.min}
             max={field.max}
             step={field.step}
@@ -116,10 +147,10 @@ export function ParameterPanel({
           />
           <div className="flex items-center justify-between text-[10px] font-mono text-slate-400">
             <span>
-              {field.min} {field.unit}
+              {displayMin} {displayUnit}
             </span>
             <span>
-              {field.max} {field.unit}
+              {displayMax} {displayUnit}
             </span>
           </div>
         </div>
@@ -260,7 +291,131 @@ export function ParameterPanel({
       </div>
 
       {/* Scrollable form + realtime formulas */}
-      <div className="flex-1 overflow-y-auto px-4 py-3.5 space-y-5">
+      <div className="flex-1 overflow-y-auto px-4 py-3.5 space-y-4">
+        {/* Gerber UserEnv Unit System (Metric cm/m <-> Imperial in/yd) & Yard <-> Meter Converter */}
+        <div className="rounded-lg border border-[#E2E8F0] bg-slate-50/70 p-2.5 space-y-2">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[11px] font-semibold text-[#0F172A]">
+              Hệ đo (UserEnv)
+            </span>
+            <div className="flex items-center gap-1">
+              <div className="flex items-center rounded-md border border-[#E2E8F0] bg-white p-0.5">
+                <button
+                  type="button"
+                  onClick={() =>
+                    onUserEnvChange({ ...userEnv, unitSystem: "metric" })
+                  }
+                  className={cn(
+                    "rounded px-2 py-0.5 font-mono text-[10px] font-bold transition-colors cursor-pointer",
+                    userEnv.unitSystem === "metric"
+                      ? "bg-[#4F46E5] text-white"
+                      : "text-slate-600 hover:text-[#0F172A]"
+                  )}
+                >
+                  Metric (cm/m)
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    onUserEnvChange({ ...userEnv, unitSystem: "imperial" })
+                  }
+                  className={cn(
+                    "rounded px-2 py-0.5 font-mono text-[10px] font-bold transition-colors cursor-pointer",
+                    userEnv.unitSystem === "imperial"
+                      ? "bg-[#4F46E5] text-white"
+                      : "text-slate-600 hover:text-[#0F172A]"
+                  )}
+                >
+                  Imperial (in/yd)
+                </button>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowConverter((v) => !v)}
+                className={cn(
+                  "inline-flex items-center gap-1 rounded-md border px-1.5 py-1 text-[10px] font-semibold transition-colors cursor-pointer",
+                  showConverter
+                    ? "border-indigo-300 bg-indigo-50 text-[#4F46E5]"
+                    : "border-[#E2E8F0] bg-white text-slate-600 hover:text-[#4F46E5]"
+                )}
+                title="Quy đổi nhanh Yard ↔ Mét (1 yd = 0.9144 m)"
+              >
+                <ArrowLeftRight className="size-3" />
+                yd↔m
+              </button>
+            </div>
+          </div>
+
+          {showConverter && (
+            <div className="rounded-md border border-indigo-100 bg-white p-2 space-y-1.5">
+              <div className="flex items-center justify-between text-[10px] text-slate-500">
+                <span className="font-semibold text-[#0F172A]">
+                  Quy đổi nhanh Yard ↔ Mét
+                </span>
+                <span className="font-mono">1 yd = 0.9144 m</span>
+              </div>
+              <div className="grid grid-cols-2 gap-2">
+                <div className="space-y-0.5">
+                  <Label className="text-[10px] text-slate-500">Yard (yd)</Label>
+                  <Input
+                    type="number"
+                    step={0.1}
+                    value={convYards}
+                    onChange={(e) => {
+                      const raw = e.target.value;
+                      setConvYards(raw);
+                      const v = parseFloat(raw);
+                      if (!Number.isNaN(v)) {
+                        setConvMeters(yardsToMeters(v).toFixed(3));
+                      }
+                    }}
+                    className="h-7 font-mono text-xs font-semibold text-right"
+                  />
+                </div>
+                <div className="space-y-0.5">
+                  <Label className="text-[10px] text-slate-500">Mét (m)</Label>
+                  <Input
+                    type="number"
+                    step={0.1}
+                    value={convMeters}
+                    onChange={(e) => {
+                      const raw = e.target.value;
+                      setConvMeters(raw);
+                      const v = parseFloat(raw);
+                      if (!Number.isNaN(v)) {
+                        setConvYards(metersToYards(v).toFixed(3));
+                      }
+                    }}
+                    className="h-7 font-mono text-xs font-semibold text-right"
+                  />
+                </div>
+              </div>
+              <div className="flex items-center justify-between text-[10px] text-slate-500 pt-0.5 border-t border-slate-100">
+                <span>Độ chính xác (Precision):</span>
+                <div className="flex items-center gap-1">
+                  {([1, 2, 3] as const).map((dec) => (
+                    <button
+                      key={dec}
+                      type="button"
+                      onClick={() =>
+                        onUserEnvChange({ ...userEnv, precision: dec })
+                      }
+                      className={cn(
+                        "rounded px-1.5 py-0.5 font-mono text-[10px] font-bold cursor-pointer border",
+                        userEnv.precision === dec
+                          ? "border-[#4F46E5] bg-indigo-50 text-[#4F46E5]"
+                          : "border-[#E2E8F0] bg-white text-slate-500"
+                      )}
+                    >
+                      .{dec}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </div>
+          )}
+        </div>
+
         {/* Base Size Picker */}
         <div className="rounded-lg border border-[#E2E8F0] bg-slate-50/70 p-2.5 space-y-2">
           <div className="flex items-center justify-between">
@@ -274,7 +429,9 @@ export function ParameterPanel({
                   ? "+5cm ngực • +2cm vai/dài (AU)"
                   : templateId === "colorblock-polo"
                     ? "+5cm ngực • +2.5cm vai • +2cm dài"
-                    : "+4cm eo / +1cm dài"}
+                    : templateId === "knit-lounge-set"
+                      ? "+4cm ngực/mông • +2cm dài (E312)"
+                      : "+4cm eo / +1cm dài"}
             </span>
           </div>
           <div className="grid grid-cols-4 gap-1.5">
@@ -451,6 +608,38 @@ export function ParameterPanel({
                 </button>
               ))}
             </div>
+          ) : templateId === "knit-lounge-set" ? (
+            <div className="grid grid-cols-2 gap-1.5">
+              {(
+                Object.entries(E312_PRESETS) as Array<
+                  [keyof typeof E312_PRESETS, (typeof E312_PRESETS)["sizeM"]]
+                >
+              ).map(([key, preset], idx) => (
+                <button
+                  key={key}
+                  type="button"
+                  onClick={() => onApplyPreset(preset.values)}
+                  className={cn(
+                    "rounded-md border bg-white px-2 py-1.5 text-left transition-colors cursor-pointer",
+                    idx === 0
+                      ? "border-indigo-200 hover:bg-indigo-50"
+                      : "border-[#E2E8F0] hover:border-indigo-200"
+                  )}
+                >
+                  <div
+                    className={cn(
+                      "text-[10.5px] font-bold",
+                      idx === 0 ? "text-[#4F46E5]" : "text-[#0F172A]"
+                    )}
+                  >
+                    {preset.label}
+                  </div>
+                  <div className="font-mono text-[9.5px] text-slate-500">
+                    {preset.sublabel}
+                  </div>
+                </button>
+              ))}
+            </div>
           ) : (
             <div className="grid grid-cols-3 gap-1.5">
               {(["S", "M", "L"] as const).map((sz) => {
@@ -475,21 +664,58 @@ export function ParameterPanel({
           )}
         </div>
 
-        {/* Dynamic Schema Groups */}
+        {/* Dynamic Schema Groups (Advanced / Sub-detail groups collapsed cleanly by default!) */}
         {schema.groups.map((group, groupIdx) => {
           const groupFields = schema.fields.filter((f) => f.group === group.id);
           if (groupFields.length === 0) return null;
+          const isAdvanced = Boolean(group.advanced);
+          const isExpanded = !isAdvanced || Boolean(expandedAdvanced[group.id]);
+
           return (
-            <div key={group.id} className="space-y-3.5">
+            <div key={group.id} className="space-y-3">
               {groupIdx > 0 && <Separator />}
-              <div>
-                <h3 className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">
-                  {group.title}
-                </h3>
-              </div>
-              <div className="space-y-4">
-                {groupFields.map((field) => renderField(field))}
-              </div>
+              {isAdvanced ? (
+                <button
+                  type="button"
+                  onClick={() =>
+                    setExpandedAdvanced((prev) => ({
+                      ...prev,
+                      [group.id]: !prev[group.id],
+                    }))
+                  }
+                  className="flex w-full items-center justify-between rounded-lg border border-dashed border-slate-300 bg-slate-50/80 px-2.5 py-2 text-left transition-colors hover:border-indigo-300 hover:bg-indigo-50/40 cursor-pointer"
+                >
+                  <div>
+                    <div className="text-[11px] font-semibold text-slate-700">
+                      {group.title}
+                    </div>
+                    {group.description && (
+                      <div className="text-[10px] text-slate-400">
+                        {group.description}
+                      </div>
+                    )}
+                  </div>
+                  <span className="inline-flex items-center gap-1 rounded bg-white px-1.5 py-0.5 font-mono text-[10px] font-semibold text-slate-500 border border-[#E2E8F0] shrink-0">
+                    {groupFields.length} mục
+                    {isExpanded ? (
+                      <ChevronDown className="size-3" />
+                    ) : (
+                      <ChevronRight className="size-3" />
+                    )}
+                  </span>
+                </button>
+              ) : (
+                <div>
+                  <h3 className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+                    {group.title}
+                  </h3>
+                </div>
+              )}
+              {isExpanded && (
+                <div className="space-y-4">
+                  {groupFields.map((field) => renderField(field))}
+                </div>
+              )}
             </div>
           );
         })}

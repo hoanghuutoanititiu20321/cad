@@ -52,6 +52,7 @@ export function InspectorPanel({
   const isJean = templateId === "baggy-jean";
   const isBomber = templateId === "bomber-jacket";
   const isPolo = templateId === "colorblock-polo";
+  const isKnitSet = templateId === "knit-lounge-set";
   const isTopGarment = isBomber || isPolo;
   const isSkirt = templateId === "circle-skirt";
   const [inspectPointSize, setInspectPointSize] = useState<SizeCode>("XL");
@@ -364,7 +365,9 @@ export function InspectorPanel({
                       ? "Bảng thông số nhảy size 89865 (AU Std)"
                       : isPolo
                         ? "Bảng thông số nhảy size HAZE026-028"
-                        : "Bảng thông số bán kính S – XL (Radii Grading)"}
+                        : isKnitSet
+                          ? "Bảng thông số phóng rập Đồ bộ E312"
+                          : "Bảng thông số bán kính S – XL (Radii Grading)"}
                 </h3>
                 <span className="font-mono text-[10px] text-slate-400">
                   {isJean
@@ -397,6 +400,14 @@ export function InspectorPanel({
                         <th className="px-1.5 py-2 text-right">Dài</th>
                         <th className="px-1.5 py-2 text-right">1/2 Nách</th>
                         <th className="px-1.5 py-2 text-right">Tay</th>
+                      </tr>
+                    ) : isKnitSet ? (
+                      <tr>
+                        <th className="px-2 py-2">Size</th>
+                        <th className="px-1.5 py-2 text-right">Ngực</th>
+                        <th className="px-1.5 py-2 text-right">Dài áo</th>
+                        <th className="px-1.5 py-2 text-right">Mông</th>
+                        <th className="px-1.5 py-2 text-right">Dài quần</th>
                       </tr>
                     ) : (
                       <tr>
@@ -464,6 +475,21 @@ export function InspectorPanel({
                             </td>
                             <td className="px-1.5 py-2 text-right text-slate-700">
                               {(entry.measurements.sleeveLengthCm ?? 0).toFixed(1)}
+                            </td>
+                          </>
+                        ) : isKnitSet ? (
+                          <>
+                            <td className="px-1.5 py-2 text-right text-[#0F172A]">
+                              {(entry.measurements.chestCm ?? 0).toFixed(1)}
+                            </td>
+                            <td className="px-1.5 py-2 text-right text-slate-700">
+                              {(entry.measurements.bodyLengthCm ?? 0).toFixed(1)}
+                            </td>
+                            <td className="px-1.5 py-2 text-right text-[#0F172A]">
+                              {(entry.measurements.hipCm ?? 0).toFixed(1)}
+                            </td>
+                            <td className="px-1.5 py-2 text-right text-slate-700">
+                              {(entry.measurements.outseamCm ?? 0).toFixed(1)}
                             </td>
                           </>
                         ) : (
@@ -614,6 +640,9 @@ export function InspectorPanel({
         <div className="flex flex-wrap items-center gap-1.5 text-[10px] font-mono text-slate-600">
           <span className="rounded border border-[#E2E8F0] bg-white px-1.5 py-0.5">
             AAMA DXF
+          </span>
+          <span className="rounded border border-emerald-200 bg-emerald-50/70 px-1.5 py-0.5 font-semibold text-emerald-700">
+            HPGL .PLT
           </span>
           <span className="rounded border border-[#E2E8F0] bg-white px-1.5 py-0.5">
             PDF A0

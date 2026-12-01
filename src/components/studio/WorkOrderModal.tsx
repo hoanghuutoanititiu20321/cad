@@ -46,6 +46,7 @@ export function WorkOrderModal({
   const isJean = templateId === "baggy-jean";
   const isBomber = templateId === "bomber-jacket";
   const isPolo = templateId === "colorblock-polo";
+  const isKnitSet = templateId === "knit-lounge-set";
   const isTopGarment = isBomber || isPolo;
   const sheetRef = useRef<HTMLDivElement>(null);
 
@@ -56,21 +57,27 @@ export function WorkOrderModal({
         ? "89865-BOMBER"
         : isPolo
           ? "HAZE026-028"
-          : "CVX-2026-01",
+          : isKnitSet
+            ? "E312-LOUNGE"
+            : "CVX-2026-01",
     workshopLine: isJean
       ? "Chuyền Jeans 02 — P.O. JC-0347"
       : isBomber
         ? "Chuyền Nỉ 03 — BEARE & LEY (Mernda Primary)"
         : isPolo
           ? "Xí Nghiệp May I — AFW (EM06082026A/B/C)"
-          : "Chuyền May 01 — Tổ Mẫu",
+          : isKnitSet
+            ? "Chuyền Thun 04 — Rập Đồ Bộ E312"
+            : "Chuyền May 01 — Tổ Mẫu",
     fabricInfo: isJean
       ? "SH3790 Denim (M Stone + Tint + Grinding)"
       : isBomber
         ? "Polyester Cotton Fleece Maroon + 1×1 Rib Maroon/2 Gold Stripes"
         : isPolo
           ? "LA65V Dark Bottle + Phối White, Black + Viền JC50 Silver 1102"
-          : "Tuyết mưa / Cotton lạnh (Ít co giãn)",
+          : isKnitSet
+            ? "Thun Cotton 4 chiều / Borip (C) + Viền cổ nơ phối (P) + Túi sườn (L)"
+            : "Tuyết mưa / Cotton lạnh (Ít co giãn)",
     fabricWidthCm: isPolo ? 161 : 150,
     preparedBy: "Phòng Kỹ Thuật Rập",
     issueDate: "28/11/2026",

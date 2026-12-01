@@ -18,6 +18,7 @@ import type {
   ParamValues,
   SizeCode,
 } from "@/lib/cad/types";
+import type { UserEnvSettings } from "@/lib/cad/units";
 import {
   getTemplateById,
   TEMPLATE_CATALOG,
@@ -54,6 +55,16 @@ function getDefaultGradingOverrides(tplId: string): GradingOverrides {
       skirtLengthStepCm: 2.0,
       pos1WaistMidOffsetMm: 0,
       pos2HemMidOffsetMm: 0,
+      autoSmooth: true,
+    };
+  }
+  if (tplId === "knit-lounge-set") {
+    return {
+      waistStepCm: 4.0,
+      skirtLengthStepCm: 2.0,
+      pos1WaistMidOffsetMm: 0,
+      pos2HemMidOffsetMm: 0,
+      autoSmooth: true,
     };
   }
   if (tplId === "baggy-jean") {
@@ -62,6 +73,7 @@ function getDefaultGradingOverrides(tplId: string): GradingOverrides {
       skirtLengthStepCm: 1.5,
       pos1WaistMidOffsetMm: 0,
       pos2HemMidOffsetMm: 0,
+      autoSmooth: true,
     };
   }
   return {
@@ -69,6 +81,7 @@ function getDefaultGradingOverrides(tplId: string): GradingOverrides {
     skirtLengthStepCm: 1.0,
     pos1WaistMidOffsetMm: 0,
     pos2HemMidOffsetMm: 0,
+    autoSmooth: true,
   };
 }
 
@@ -84,6 +97,10 @@ export function CadStudio({
     getTemplateById(initialTemplateId).getDefaultParams()
   );
   const [baseSize, setBaseSize] = useState<SizeCode>("M");
+  const [userEnv, setUserEnv] = useState<UserEnvSettings>({
+    unitSystem: "metric",
+    precision: 2,
+  });
   const [gradingOverrides, setGradingOverrides] = useState<GradingOverrides>(() =>
     getDefaultGradingOverrides(initialTemplateId)
   );
@@ -324,11 +341,13 @@ export function CadStudio({
             schema={template.schema}
             values={params}
             baseSize={baseSize}
+            userEnv={userEnv}
             formulas={baseEntry.geometry.formulas}
             warnings={baseEntry.geometry.warnings}
             onChange={handleParamChange}
             onApplyPreset={handleBulkParams}
             onBaseSizeChange={setBaseSize}
+            onUserEnvChange={setUserEnv}
             onReset={handleReset}
           />
         </div>
@@ -350,6 +369,14 @@ export function CadStudio({
                 layers={layers}
                 visibleSizes={visibleSizes}
                 selectedPieceId={selectedPieceId}
+                userEnv={userEnv}
+                autoSmooth={gradingOverrides.autoSmooth ?? true}
+                onToggleAutoSmooth={() =>
+                  setGradingOverrides((prev) => ({
+                    ...prev,
+                    autoSmooth: !(prev.autoSmooth ?? true),
+                  }))
+                }
                 onToggleLayer={handleToggleLayer}
                 onToggleSize={handleToggleSize}
                 onSelectPiece={setSelectedPieceId}
@@ -392,10 +419,13 @@ export function CadStudio({
 
       {/* Automated True-Shape Marker Nesting & Cutting Print Modal */}
       <MarkerModal
+        key={template.id}
         open={markerModalOpen}
         onOpenChange={setMarkerModalOpen}
+        templateId={template.id}
         templateName={`${template.name} (${template.englishName})`}
         grading={grading}
+        userEnv={userEnv}
       />
 
       {/* Industrial Export & Tech Pack Modal */}

@@ -95,6 +95,9 @@ export interface PatternPieceMetrics {
   areaMm2: number;
 }
 
+/** Standard Gerber AccuMark Material Type Code: C = Self (Vải chính), L = Lining (Vải lót), T = Interfacing (Keo), P = Contrast/Rib (Vải phối) */
+export type FabricMaterialCode = "C" | "L" | "T" | "P";
+
 export interface PatternPiece {
   id: string;
   code: string;
@@ -103,6 +106,8 @@ export interface PatternPiece {
   cutQuantity: number;
   cutNote: string;
   material: "self" | "lining" | "interfacing";
+  /** Gerber material grouping code for separating markers by fabric type */
+  materialCode?: FabricMaterialCode;
   /** Optional fabric colorway/group label (e.g. "LA65V Dark Bottle", "1×1 Rib Knit") */
   fabricGroup?: string;
   /** Optional subtle fill tint hex for multi-colorblock templates */
@@ -152,6 +157,8 @@ export interface ParamGroup {
   id: string;
   title: string;
   description?: string;
+  /** If true, collapsed by default under an expandable Advanced/Sub-details drawer */
+  advanced?: boolean;
 }
 
 interface ParamFieldBase {
@@ -160,6 +167,8 @@ interface ParamFieldBase {
   shortLabel?: string;
   description?: string;
   group: string;
+  /** If true, hidden inside expandable Advanced/Sub-details section */
+  advanced?: boolean;
 }
 
 export interface NumberParamField extends ParamFieldBase {
@@ -292,6 +301,8 @@ export interface GradingOverrides {
   pos1WaistMidOffsetMm?: number;
   /** Extra radial grade adjustment at Position [2] (Center Hem CF, mm per size step, default 0) */
   pos2HemMidOffsetMm?: number;
+  /** Auto-smooth curved seam transitions (C1/C2 fairing, default true) */
+  autoSmooth?: boolean;
 }
 
 export interface PatternTemplate {

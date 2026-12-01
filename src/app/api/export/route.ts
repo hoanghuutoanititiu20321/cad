@@ -2,11 +2,12 @@ import { NextResponse } from "next/server";
 import JSZip from "jszip";
 import { generatePatternDxf, type DxfUnit } from "@/lib/cad/dxf";
 import { generatePatternPdfA0, generatePatternPdfA4Tiled } from "@/lib/cad/pdf";
+import { generatePatternPlt } from "@/lib/cad/plt";
 import { generateTechPackCsv } from "@/lib/cad/techpack";
 import type { GradingOverrides, ParamValues, SizeCode } from "@/lib/cad/types";
 import { getTemplateById } from "@/templates/registry";
 
-export type ExportFormat = "dxf" | "pdf-a0" | "pdf-a4" | "zip";
+export type ExportFormat = "dxf" | "plt" | "pdf-a0" | "pdf-a4" | "zip";
 
 interface ExportRequestBody {
   templateId?: string;
@@ -78,6 +79,29 @@ export async function POST(request: Request) {
       });
     }
 
+    if (format === "plt") {
+      const plt = generatePatternPlt(grading, {
+        sizes,
+        includeSeamLines,
+        includeGrainlines: includeMarkings,
+        includeNotches: includeMarkings,
+        includeAnnotations: includeMarkings,
+        templateName: template.name,
+      });
+
+      return new NextResponse(plt.content, {
+        status: 200,
+        headers: {
+          "Content-Type": "application/vnd.hp-hpgl; charset=utf-8",
+          "Content-Disposition": `attachment; filename="${plt.filename}"`,
+          "X-Export-Filename": plt.filename,
+          "X-Export-Format": "plt",
+          "X-Export-Entities": String(plt.commandCount),
+          "X-Export-Bytes": String(plt.byteSize),
+        },
+      });
+    }
+
     if (format === "pdf-a0") {
       const pdf = await generatePatternPdfA0(grading, {
         sizes,
@@ -124,10 +148,18 @@ export async function POST(request: Request) {
       });
     }
 
-    // Complete Production Tech Pack ZIP Bundle (DXF + PDF A0 + PDF A4 Tiled + CSV Spec)
+    // Complete Production Tech Pack ZIP Bundle (DXF + PLT/HPGL + PDF A0 + PDF A4 Tiled + CSV Spec)
     const dxf = generatePatternDxf(grading, {
       sizes,
       unit,
+      includeSeamLines,
+      includeGrainlines: includeMarkings,
+      includeNotches: includeMarkings,
+      includeAnnotations: includeMarkings,
+      templateName: template.name,
+    });
+    const plt = generatePatternPlt(grading, {
+      sizes,
       includeSeamLines,
       includeGrainlines: includeMarkings,
       includeNotches: includeMarkings,
@@ -154,6 +186,7 @@ export async function POST(request: Request) {
 
     const zip = new JSZip();
     zip.file(dxf.filename, dxf.content);
+    zip.file(plt.filename, plt.content);
     zip.file(pdfA0.filename, pdfA0.bytes);
     zip.file(pdfA4.filename, pdfA4.bytes);
     zip.file(`tech-pack-grading-${sizes.join("-")}.csv`, specCsv);

@@ -20,6 +20,7 @@ export interface BaggyJeanParams {
   waistbandType: "curved" | "straight";
   seamAllowance: number; // 1.2 cm (~1/2")
   hemAllowance: number; // 1.6 cm (5/8" clean finished hem)
+  includeBackYoke: boolean;
   includeFivePockets: boolean;
   revisedGrainlines: boolean;
 }
@@ -47,13 +48,19 @@ export const baggyJeanSchema: TemplateSchema = {
     },
     {
       id: "rise-waistband",
-      title: "Đáy quần, Cạp cong & Đô sau (Rise, Band & Yoke)",
-      description: 'Cạp trễ 9 1/2" • Cạp cong 1 5/8" • Đô sau 2" / 3/4"',
+      title: "Đáy quần & Cạp lưng (Rise & Waistband)",
+      description: 'Cạp trễ 9 1/2" • Cạp cong/thẳng khớp 100% lưng quần',
     },
     {
       id: "construction",
-      title: "Chi tiết 5 túi & Đường may (5-Pocket Production)",
-      description: "Chừa đường may, gập lai 5/8\" và quy cách canh sợi R&D",
+      title: "Đường may & Gập lai (Allowances)",
+      description: 'Chừa đường may thân và gập lai gấu 5/8"',
+    },
+    {
+      id: "advanced-subdetails",
+      title: "Chi tiết rã phụ (Đô sau & Bộ 5 túi — Nâng cao)",
+      description: "Ẩn mặc định để tập trung dựng fom chuẩn; bật khi cần rã đô sau & túi",
+      advanced: true,
     },
   ],
   fields: [
@@ -175,9 +182,22 @@ export const baggyJeanSchema: TemplateSchema = {
       unit: "cm",
     },
     {
+      key: "includeBackYoke",
+      type: "toggle",
+      group: "advanced-subdetails",
+      advanced: true,
+      label: "Tách mảnh Đô sau (Back Yoke — Phát triển sau)",
+      shortLabel: "Tách đô sau",
+      description: "Bật để tách mảnh Đô sau (YKE-01); tắt để giữ Thân sau liền fom tới eo",
+      defaultValue: false,
+      activeLabel: "Tách đô sau",
+      inactiveLabel: "Thân sau liền",
+    },
+    {
       key: "backYokeCenter",
       type: "number",
-      group: "rise-waistband",
+      group: "advanced-subdetails",
+      advanced: true,
       label: 'Cao đô sau giữa lưng (Yoke @CB — 2.0")',
       shortLabel: "Đô giữa sau",
       description: "Chiều cao mảnh đô sau tại đường sống lưng (CB)",
@@ -190,7 +210,8 @@ export const baggyJeanSchema: TemplateSchema = {
     {
       key: "backYokeSide",
       type: "number",
-      group: "rise-waistband",
+      group: "advanced-subdetails",
+      advanced: true,
       label: 'Cao đô sau cạnh sườn (Yoke @SS — 3/4")',
       shortLabel: "Đô sườn",
       description: "Chiều cao mảnh đô sau tại cạnh sườn ngoài",
@@ -242,18 +263,20 @@ export const baggyJeanSchema: TemplateSchema = {
     {
       key: "includeFivePockets",
       type: "toggle",
-      group: "construction",
-      label: "Đầy đủ bộ rập 5 túi (Back Pkt, Coin Pkt, Fly, Belt Loops)",
+      group: "advanced-subdetails",
+      advanced: true,
+      label: "Rã bộ chi tiết 5 túi (Back Pkt, Coin Pkt, Fly, Belt Loops)",
       shortLabel: "Bộ 5 túi",
       description: "Tự động dựng Túi sau, Túi đồng hồ, Mo-guết khóa kéo & Đỉa quần (×5)",
-      defaultValue: true,
-      activeLabel: "8 mảnh rập",
-      inactiveLabel: "4 mảnh chính",
+      defaultValue: false,
+      activeLabel: "Đủ 5 túi",
+      inactiveLabel: "Chỉ fom chính",
     },
     {
       key: "revisedGrainlines",
       type: "toggle",
-      group: "construction",
+      group: "advanced-subdetails",
+      advanced: true,
       label: "Áp dụng *Change Grainlines (R&D Note — Đô sau & Đáp túi)",
       shortLabel: "Canh sợi R&D",
       description: "Xoay ngang canh sợi Đô sau (Back Yoke) theo ghi chú PP Fit Record",
@@ -280,8 +303,10 @@ export function parseBaggyJeanParams(raw: ParamValues): BaggyJeanParams {
     waistbandType: raw.waistbandType === "straight" ? "straight" : "curved",
     seamAllowance: Math.min(2.0, Math.max(0.6, Number(raw.seamAllowance ?? 1.2))),
     hemAllowance: Math.min(3.5, Math.max(1.0, Number(raw.hemAllowance ?? 1.6))),
+    includeBackYoke:
+      raw.includeBackYoke === undefined ? false : Boolean(raw.includeBackYoke),
     includeFivePockets:
-      raw.includeFivePockets === undefined ? true : Boolean(raw.includeFivePockets),
+      raw.includeFivePockets === undefined ? false : Boolean(raw.includeFivePockets),
     revisedGrainlines:
       raw.revisedGrainlines === undefined ? true : Boolean(raw.revisedGrainlines),
   };

@@ -23,6 +23,12 @@ import {
 } from "./colorblock-polo/schema";
 import { generateColorblockPoloGeometry } from "./colorblock-polo/geometry";
 import { generateColorblockPoloGrading } from "./colorblock-polo/grading";
+import {
+  knitLoungeSetSchema,
+  getKnitLoungeSetDefaults,
+} from "./knit-lounge-set/schema";
+import { generateKnitLoungeSetGeometry } from "./knit-lounge-set/geometry";
+import { generateKnitLoungeSetGrading } from "./knit-lounge-set/grading";
 
 export const circleSkirtTemplate: PatternTemplate = {
   id: "circle-skirt",
@@ -82,6 +88,21 @@ export const colorblockPoloTemplate: PatternTemplate = {
   getDefaultParams: getColorblockPoloDefaults,
   generateGeometry: generateColorblockPoloGeometry,
   generateGrading: generateColorblockPoloGrading,
+};
+
+export const knitLoungeSetTemplate: PatternTemplate = {
+  id: "knit-lounge-set",
+  name: "Đồ bộ thun nữ dáng vừa (E312)",
+  englishName: "Women's Knit Loungewear Set — E312",
+  category: "Đồ bộ (Loungewear / Knit Set)",
+  version: "1.0.0",
+  description:
+    "Bộ rập đồ bộ thun nữ dáng vừa mã E312: Áo cổ tim tay dài phối viền dây nơ + Quần suông cạp chun lưng chuẩn chồm sau +4.0 cm, tách sẵn nhóm vải Chính (C) / Phối viền (P) / Lót túi (L), phóng rập S–XL & mô phỏng 3D cả bộ.",
+  status: "active",
+  schema: knitLoungeSetSchema,
+  getDefaultParams: getKnitLoungeSetDefaults,
+  generateGeometry: generateKnitLoungeSetGeometry,
+  generateGrading: generateKnitLoungeSetGrading,
 };
 
 export interface TemplateCatalogItem {
@@ -154,6 +175,20 @@ export const TEMPLATE_CATALOG: TemplateCatalogItem[] = [
     ],
     status: "active",
     template: colorblockPoloTemplate,
+  },
+  {
+    id: knitLoungeSetTemplate.id,
+    name: knitLoungeSetTemplate.name,
+    englishName: knitLoungeSetTemplate.englishName,
+    category: knitLoungeSetTemplate.category,
+    description: knitLoungeSetTemplate.description,
+    highlights: [
+      "Đủ 8 mảnh Áo cổ tim tay dài phối dây nơ + Quần suông cạp chun",
+      "Quần chuẩn chồm sau +4.0 cm & cạp chun khớp 0.00 cm",
+      "Tách sẵn nhóm vải Chính (C) / Phối (P) / Lót túi (L) + 3D nguyên bộ",
+    ],
+    status: "active",
+    template: knitLoungeSetTemplate,
   },
   {
     id: "basic-shift-dress",

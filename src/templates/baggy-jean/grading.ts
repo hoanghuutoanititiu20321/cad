@@ -54,11 +54,13 @@ export function generateBaggyJeanGrading(
     overrides?.skirtLengthStepCm !== undefined
       ? overrides.skirtLengthStepCm
       : BAGGY_JEAN_GRADE_RULES.inseamStepCm;
+  const autoSmooth = overrides?.autoSmooth ?? true;
 
-  // Fixed curved waistband radius from Base Size for symmetric Gerber AccuMark grading
-  const baseWbLenMm = base.waist * 10 + 38.1;
-  const fixedWaistbandRTopMm = roundMm(
-    baseWbLenMm / (45 / (base.waistbandHeight * 10))
+  // Fixed curved waistband bottom sew radius from Base Size for symmetric Gerber AccuMark grading
+  const baseWbLenMm = base.waist * 10;
+  const baseWbHeightMm = base.waistbandHeight * 10;
+  const fixedWaistbandRBotMm = roundMm(
+    baseWbLenMm / (45 / baseWbHeightMm) + baseWbHeightMm
   );
 
   // Pre-compute XL bounding layout so all graded sizes share identical Back Origin X & Aux Y anchors
@@ -85,12 +87,13 @@ export function generateBaggyJeanGrading(
   };
 
   const xlProbe = generateBaggyJeanGeometry(xlParams, {
-    fixedWaistbandRTopMm,
+    fixedWaistbandRBotMm,
+    autoSmooth,
   });
   const xlFront = xlProbe.pieces[0];
   const xlBack = xlProbe.pieces[1];
   const sharedBackOriginX = roundMm(
-    xlFront.bbox.maxX + Number(xlParams.thigh) * 10 * 0.34 + 130
+    xlFront.bbox.maxX + Number(xlParams.thigh) * 10 * 0.34 + 145
   );
   const sharedAuxAnchorY = roundMm(
     Math.max(xlFront.bbox.maxY, xlBack.bbox.maxY) + 140
@@ -100,7 +103,8 @@ export function generateBaggyJeanGrading(
   const baseProbe = generateBaggyJeanGeometry(rawBaseParams, {
     backOriginX: sharedBackOriginX,
     auxAnchorY: sharedAuxAnchorY,
-    fixedWaistbandRTopMm,
+    fixedWaistbandRBotMm,
+    autoSmooth,
   });
   const fixedGrainlines: Record<string, { start: Point2D; end: Point2D }> = {};
   for (const pc of baseProbe.pieces) {
@@ -154,8 +158,9 @@ export function generateBaggyJeanGrading(
     const geometry = generateBaggyJeanGeometry(sizeParams, {
       backOriginX: sharedBackOriginX,
       auxAnchorY: sharedAuxAnchorY,
-      fixedWaistbandRTopMm,
+      fixedWaistbandRBotMm,
       fixedGrainlines,
+      autoSmooth,
     });
 
     const outseamCm = roundCm(sizeInseam + sizeFrontRise - 1.0, 1);

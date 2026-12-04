@@ -42,6 +42,8 @@ interface ExportModalProps {
   grading: NestedGradingResult;
   gradingOverrides: GradingOverrides;
   initialSizes: SizeCode[];
+  /** When true, passes `grading` directly as `customGrading` (for Image-Digitized patterns!) */
+  isCustomDigitized?: boolean;
 }
 
 interface ExportFeedback {
@@ -115,6 +117,7 @@ export function ExportModal({
   grading,
   gradingOverrides,
   initialSizes,
+  isCustomDigitized = false,
 }: ExportModalProps) {
   const [format, setFormat] = useState<ExportFormat>("dxf");
   const [unit, setUnit] = useState<DxfUnit>("mm");
@@ -187,6 +190,9 @@ export function ExportModal({
           includeSeamLines,
           includeMarkings,
           gradingOverrides,
+          ...(isCustomDigitized
+            ? { customGrading: grading, customTemplateName: templateName }
+            : {}),
         }),
       });
 

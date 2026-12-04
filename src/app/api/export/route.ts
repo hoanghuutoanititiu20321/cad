@@ -4,7 +4,12 @@ import { generatePatternDxf, type DxfUnit } from "@/lib/cad/dxf";
 import { generatePatternPdfA0, generatePatternPdfA4Tiled } from "@/lib/cad/pdf";
 import { generatePatternPlt } from "@/lib/cad/plt";
 import { generateTechPackCsv } from "@/lib/cad/techpack";
-import type { GradingOverrides, ParamValues, SizeCode } from "@/lib/cad/types";
+import type {
+  GradingOverrides,
+  NestedGradingResult,
+  ParamValues,
+  SizeCode,
+} from "@/lib/cad/types";
 import { getTemplateById } from "@/templates/registry";
 
 export type ExportFormat = "dxf" | "plt" | "pdf-a0" | "pdf-a4" | "zip";
@@ -19,6 +24,9 @@ interface ExportRequestBody {
   includeSeamLines?: boolean;
   includeMarkings?: boolean;
   gradingOverrides?: GradingOverrides;
+  /** Optional custom digitized NestedGradingResult (e.g. from Phóng rập từ ảnh 2D) */
+  customGrading?: NestedGradingResult;
+  customTemplateName?: string;
 }
 
 const VALID_SIZES: SizeCode[] = ["S", "M", "L", "XL"];
@@ -48,12 +56,14 @@ export async function POST(request: Request) {
     const includeSeamLines = body.includeSeamLines ?? true;
     const includeMarkings = body.includeMarkings ?? true;
 
-    const grading = template.generateGrading(
-      params,
-      baseSize,
-      body.gradingOverrides
-    );
-    const templateLabel = `${template.name} (${template.englishName})`;
+    const grading: NestedGradingResult =
+      body.customGrading && Array.isArray(body.customGrading.entries) && body.customGrading.entries.length > 0
+        ? body.customGrading
+        : template.generateGrading(params, baseSize, body.gradingOverrides);
+    const exportBaseName = body.customTemplateName ?? template.name;
+    const templateLabel = body.customTemplateName
+      ? body.customTemplateName
+      : `${template.name} (${template.englishName})`;
 
     if (format === "dxf") {
       const dxf = generatePatternDxf(grading, {
@@ -63,7 +73,7 @@ export async function POST(request: Request) {
         includeGrainlines: includeMarkings,
         includeNotches: includeMarkings,
         includeAnnotations: includeMarkings,
-        templateName: template.name,
+        templateName: exportBaseName,
       });
 
       return new NextResponse(dxf.content, {
@@ -86,7 +96,7 @@ export async function POST(request: Request) {
         includeGrainlines: includeMarkings,
         includeNotches: includeMarkings,
         includeAnnotations: includeMarkings,
-        templateName: template.name,
+        templateName: exportBaseName,
       });
 
       return new NextResponse(plt.content, {
@@ -156,7 +166,7 @@ export async function POST(request: Request) {
       includeGrainlines: includeMarkings,
       includeNotches: includeMarkings,
       includeAnnotations: includeMarkings,
-      templateName: template.name,
+      templateName: exportBaseName,
     });
     const plt = generatePatternPlt(grading, {
       sizes,
@@ -164,7 +174,7 @@ export async function POST(request: Request) {
       includeGrainlines: includeMarkings,
       includeNotches: includeMarkings,
       includeAnnotations: includeMarkings,
-      templateName: template.name,
+      templateName: exportBaseName,
     });
     const pdfA0 = await generatePatternPdfA0(grading, {
       sizes,

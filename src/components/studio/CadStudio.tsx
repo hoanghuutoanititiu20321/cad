@@ -10,7 +10,9 @@ import {
   DraftingCompass,
   LayoutGrid,
   PenTool,
+  ScanLine,
   Scissors,
+  X,
 } from "lucide-react";
 import type {
   GradingOverrides,
@@ -40,6 +42,10 @@ import {
 } from "./CadCanvas";
 import { ExportModal } from "./ExportModal";
 import { GarmentViewer3D } from "./GarmentViewer3D";
+import {
+  ImageDigitizerModal,
+  type DigitizedPatternPayload,
+} from "./ImageDigitizerModal";
 import { InspectorPanel } from "./InspectorPanel";
 import { MarkerModal } from "./MarkerModal";
 import { ParameterPanel } from "./ParameterPanel";
@@ -125,18 +131,26 @@ export function CadStudio({
   const [exportModalOpen, setExportModalOpen] = useState(false);
   const [markerModalOpen, setMarkerModalOpen] = useState(false);
   const [workOrderModalOpen, setWorkOrderModalOpen] = useState(false);
+  const [digitizerModalOpen, setDigitizerModalOpen] = useState(false);
+  const [digitizedPattern, setDigitizedPattern] =
+    useState<DigitizedPatternPayload | null>(null);
   const [viewMode, setViewMode] = useState<StudioViewMode>("2d");
   const canvasRef = useRef<CadCanvasHandle>(null);
 
   // Realtime parametric geometry & nested grading computation (0.01 mm precision)
-  const grading = useMemo(
+  const parametricGrading = useMemo(
     () => template.generateGrading(params, baseSize, gradingOverrides),
     [template, params, baseSize, gradingOverrides]
   );
 
+  // Active grading: either digitized 2D image pattern (1:1) OR parametric template
+  const grading = digitizedPattern ? digitizedPattern.grading : parametricGrading;
+
   const baseEntry = useMemo(
-    () => grading.entries.find((e) => e.size === baseSize) ?? grading.entries[0],
-    [grading.entries, baseSize]
+    () =>
+      grading.entries.find((e) => e.size === grading.baseSize) ??
+      grading.entries[0],
+    [grading.baseSize, grading.entries]
   );
 
   const handleParamChange = (key: string, value: ParamValue) => {
@@ -156,11 +170,19 @@ export function CadStudio({
   const handleTemplateSwitch = (nextId: string) => {
     const found = TEMPLATE_CATALOG.find((t) => t.id === nextId);
     if (found?.status !== "active" || !found.template) return;
+    setDigitizedPattern(null);
     setTemplateId(nextId);
     setParams(found.template.getDefaultParams());
     setBaseSize("M");
     setGradingOverrides(getDefaultGradingOverrides(nextId));
     setSelectedPieceId(null);
+    requestAnimationFrame(() => canvasRef.current?.fitAll());
+  };
+
+  const handleApplyDigitizedPattern = (payload: DigitizedPatternPayload) => {
+    setDigitizedPattern(payload);
+    setSelectedPieceId(null);
+    setViewMode("2d");
     requestAnimationFrame(() => canvasRef.current?.fitAll());
   };
 
@@ -313,6 +335,16 @@ export function CadStudio({
           <Button
             variant="outline"
             size="sm"
+            onClick={() => setDigitizerModalOpen(true)}
+            className="h-8 gap-1.5 border-indigo-300 bg-indigo-50/80 text-[#4F46E5] hover:bg-indigo-100/80 font-semibold"
+          >
+            <ScanLine className="size-3.5" />
+            <span>Phóng rập từ ảnh</span>
+          </Button>
+
+          <Button
+            variant="outline"
+            size="sm"
             onClick={() => setMarkerModalOpen(true)}
             className="h-8 gap-1.5 border-emerald-300 bg-emerald-50/70 text-emerald-800 hover:bg-emerald-100/80 font-semibold"
           >
@@ -353,7 +385,46 @@ export function CadStudio({
         </div>
 
         {/* Center Column: Interactive 2D Drafting Canvas & Realtime 3D Garment Simulation */}
-        <main className="flex flex-1 min-w-0 min-h-0 overflow-hidden">
+        <main className="flex flex-1 flex-col min-w-0 min-h-0 overflow-hidden">
+          {digitizedPattern && (
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-indigo-200 bg-indigo-50/90 px-3.5 py-1.5 text-xs text-indigo-950">
+              <div className="flex items-center gap-2 min-w-0">
+                <span className="inline-flex items-center gap-1 rounded bg-[#4F46E5] px-1.5 py-0.5 font-mono text-[10px] font-bold text-white">
+                  <ScanLine className="size-3" />
+                  PHÓNG TỪ ẢNH 1:1
+                </span>
+                <span className="font-semibold truncate">
+                  {digitizedPattern.styleName} ({digitizedPattern.styleCode})
+                </span>
+                <span className="hidden sm:inline font-mono text-[10.5px] text-indigo-700">
+                  • {digitizedPattern.pieceCount} mảnh • {digitizedPattern.mmPerPixel.toFixed(2)} mm/px • Nhảy size S–XL
+                </span>
+              </div>
+              <div className="flex items-center gap-1.5 shrink-0">
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => setDigitizerModalOpen(true)}
+                  className="h-6 px-2 text-[10.5px] bg-white border-indigo-200 text-[#4F46E5]"
+                >
+                  Chỉnh lại ảnh / Tỷ lệ
+                </Button>
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => {
+                    setDigitizedPattern(null);
+                    requestAnimationFrame(() => canvasRef.current?.fitAll());
+                  }}
+                  className="h-6 px-2 text-[10.5px] text-slate-600 hover:text-rose-600"
+                >
+                  <X className="size-3" />
+                  Thoát rập ảnh
+                </Button>
+              </div>
+            </div>
+          )}
+          <div className="flex flex-1 min-w-0 min-h-0 overflow-hidden">
           {(viewMode === "2d" || viewMode === "split") && (
             <div
               className={cn(
@@ -393,11 +464,12 @@ export function CadStudio({
             >
               <GarmentViewer3D
                 templateId={template.id}
-                grading={grading}
+                grading={parametricGrading}
                 activeBaseSize={baseSize}
               />
             </div>
           )}
+          </div>
         </main>
 
         {/* Right Column: Pieces, Grading Coordinate Table & DXF Export */}
@@ -417,13 +489,24 @@ export function CadStudio({
         </div>
       </div>
 
+      {/* 2D Pattern Image Digitizer & 1:1 Scaler ("Phóng rập từ hình ảnh") */}
+      <ImageDigitizerModal
+        open={digitizerModalOpen}
+        onOpenChange={setDigitizerModalOpen}
+        onApplyToStudio={handleApplyDigitizedPattern}
+      />
+
       {/* Automated True-Shape Marker Nesting & Cutting Print Modal */}
       <MarkerModal
-        key={template.id}
+        key={digitizedPattern ? digitizedPattern.styleCode : template.id}
         open={markerModalOpen}
         onOpenChange={setMarkerModalOpen}
-        templateId={template.id}
-        templateName={`${template.name} (${template.englishName})`}
+        templateId={digitizedPattern ? digitizedPattern.styleCode : template.id}
+        templateName={
+          digitizedPattern
+            ? `${digitizedPattern.styleName} (${digitizedPattern.styleCode})`
+            : `${template.name} (${template.englishName})`
+        }
         grading={grading}
         userEnv={userEnv}
       />
@@ -433,20 +516,29 @@ export function CadStudio({
         open={exportModalOpen}
         onOpenChange={setExportModalOpen}
         templateId={template.id}
-        templateName={`${template.name} (${template.englishName})`}
+        templateName={
+          digitizedPattern
+            ? `${digitizedPattern.styleName} (${digitizedPattern.styleCode})`
+            : `${template.name} (${template.englishName})`
+        }
         params={params}
         grading={grading}
         gradingOverrides={gradingOverrides}
-        initialSizes={layers.nestedGrading ? visibleSizes : [baseSize]}
+        initialSizes={layers.nestedGrading ? visibleSizes : [grading.baseSize]}
+        isCustomDigitized={Boolean(digitizedPattern)}
       />
 
       {/* Printable A4 Workshop Production Worksheet / Sewing Job Sheet */}
       <WorkOrderModal
-        key={template.id}
+        key={digitizedPattern ? digitizedPattern.styleCode : template.id}
         open={workOrderModalOpen}
         onOpenChange={setWorkOrderModalOpen}
         templateId={template.id}
-        templateName={`${template.name} (${template.englishName})`}
+        templateName={
+          digitizedPattern
+            ? `${digitizedPattern.styleName} (${digitizedPattern.styleCode})`
+            : `${template.name} (${template.englishName})`
+        }
         params={params}
         grading={grading}
       />

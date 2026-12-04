@@ -69,6 +69,8 @@ function polyToSvgPoints(poly: Point2D[]): string {
 
 function defaultStyleCodeForTemplate(templateId?: string): string {
   switch (templateId) {
+    case "circle-skirt":
+      return "CVX-2026-01";
     case "baggy-jean":
       return "WV1499LSB-TD";
     case "bomber-jacket":
@@ -78,7 +80,7 @@ function defaultStyleCodeForTemplate(templateId?: string): string {
     case "knit-lounge-set":
       return "E312-LOUNGE";
     default:
-      return "CVX-2026-01";
+      return templateId && templateId.trim().length > 0 ? templateId : "CVX-2026-01";
   }
 }
 

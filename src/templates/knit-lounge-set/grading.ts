@@ -37,7 +37,14 @@ export function generateKnitLoungeSetGrading(
   const autoSmooth = overrides?.autoSmooth ?? true;
 
   const girthStep = overrides?.waistStepCm ?? E312_GRADE_RULES.chestStepCm;
+  const hipStep = overrides?.hipStepCm ?? E312_GRADE_RULES.hipStepCm;
+  const thighStep = overrides?.thighStepCm ?? E312_GRADE_RULES.thighStepCm;
+  const hemStep = overrides?.hemOpeningStepCm ?? E312_GRADE_RULES.hemStepCm;
+  const shoulderStep = overrides?.shoulderStepCm ?? E312_GRADE_RULES.shoulderStepCm;
+  const sleeveStep = overrides?.sleeveLengthStepCm ?? E312_GRADE_RULES.sleeveStepCm;
   const lengthStep = overrides?.skirtLengthStepCm ?? E312_GRADE_RULES.topLengthStepCm;
+  const pantLengthStep = overrides?.pantLengthStepCm ?? E312_GRADE_RULES.pantLengthStepCm;
+  const crotchStep = overrides?.frontRiseStepCm ?? E312_GRADE_RULES.crotchStepCm;
 
   const xlDelta = SIZE_INDEX.XL - baseIdx;
   const xlProbe = generateKnitLoungeSetGeometry(
@@ -67,15 +74,15 @@ export function generateKnitLoungeSetGrading(
   const entries: GradedSizeEntry[] = SIZE_DEFINITIONS.map((def) => {
     const step = SIZE_INDEX[def.code] - baseIdx;
     const chest = roundCm(Math.max(80, base.chest + step * girthStep), 1);
-    const shoulder = roundCm(Math.max(33, base.shoulder + step * E312_GRADE_RULES.shoulderStepCm), 1);
+    const shoulder = roundCm(Math.max(33, base.shoulder + step * shoulderStep), 1);
     const topLength = roundCm(Math.max(48, base.topLength + step * lengthStep), 1);
-    const sleeveLength = roundCm(Math.max(20, base.sleeveLength + step * E312_GRADE_RULES.sleeveStepCm), 1);
+    const sleeveLength = roundCm(Math.max(20, base.sleeveLength + step * sleeveStep), 1);
     const waist = roundCm(Math.max(60, base.waist + step * girthStep), 1);
-    const hip = roundCm(Math.max(82, base.hip + step * girthStep), 1);
-    const thigh = roundCm(Math.max(46, base.thigh + step * E312_GRADE_RULES.thighStepCm), 1);
-    const hemOpening = roundCm(Math.max(28, base.hemOpening + step * E312_GRADE_RULES.hemStepCm), 1);
-    const pantLength = roundCm(Math.max(60, base.pantLength + step * lengthStep), 1);
-    const crotchDepth = roundCm(Math.max(20, base.crotchDepth + step * E312_GRADE_RULES.crotchStepCm), 1);
+    const hip = roundCm(Math.max(82, base.hip + step * hipStep), 1);
+    const thigh = roundCm(Math.max(46, base.thigh + step * thighStep), 1);
+    const hemOpening = roundCm(Math.max(28, base.hemOpening + step * hemStep), 1);
+    const pantLength = roundCm(Math.max(60, base.pantLength + step * pantLengthStep), 1);
+    const crotchDepth = roundCm(Math.max(20, base.crotchDepth + step * crotchStep), 1);
 
     const sizeParams: ParamValues = {
       ...rawBaseParams,

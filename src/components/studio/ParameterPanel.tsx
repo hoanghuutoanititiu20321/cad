@@ -7,6 +7,7 @@ import {
   Calculator,
   ChevronDown,
   ChevronRight,
+  PanelLeftClose,
   RotateCcw,
   SlidersHorizontal,
   UserCheck,
@@ -63,6 +64,7 @@ interface ParameterPanelProps {
   onBaseSizeChange: (size: SizeCode) => void;
   onUserEnvChange: (next: UserEnvSettings) => void;
   onReset: () => void;
+  onCollapse?: () => void;
 }
 
 export function ParameterPanel({
@@ -78,6 +80,7 @@ export function ParameterPanel({
   onBaseSizeChange,
   onUserEnvChange,
   onReset,
+  onCollapse,
 }: ParameterPanelProps) {
   const [showConverter, setShowConverter] = useState(false);
   const [convYards, setConvYards] = useState("1.00");
@@ -266,28 +269,41 @@ export function ParameterPanel({
   return (
     <aside className="flex h-full flex-col bg-white">
       {/* Header */}
-      <div className="flex items-center justify-between border-b border-[#E2E8F0] px-4 py-3">
-        <div className="flex items-center gap-2">
-          <SlidersHorizontal className="size-4 text-[#4F46E5]" />
-          <div>
-            <h2 className="text-xs font-semibold text-[#0F172A]">
-              Thông số thiết kế (Parameters)
+      <div className="flex items-center justify-between gap-2 border-b border-[#E2E8F0] px-3 py-2.5">
+        <div className="flex items-center gap-2 min-w-0">
+          <SlidersHorizontal className="size-4 shrink-0 text-[#4F46E5]" />
+          <div className="min-w-0">
+            <h2 className="text-xs font-semibold text-[#0F172A] truncate">
+              Thông số thiết kế
             </h2>
-            <p className="text-[10px] text-slate-500">
-              Cập nhật hình học realtime • 0.01 mm
+            <p className="text-[10px] text-slate-500 truncate">
+              Realtime • 0.01 mm
             </p>
           </div>
         </div>
-        <Button
-          variant="ghost"
-          size="sm"
-          onClick={onReset}
-          className="h-7 px-2 text-[11px] text-slate-500 hover:text-[#4F46E5]"
-          title="Khôi phục thông số mặc định"
-        >
-          <RotateCcw className="size-3" />
-          Mặc định
-        </Button>
+        <div className="flex items-center gap-1 shrink-0">
+          <Button
+            variant="ghost"
+            size="sm"
+            onClick={onReset}
+            className="h-7 px-2 text-[11px] text-slate-500 hover:text-[#4F46E5]"
+            title="Khôi phục thông số mặc định"
+          >
+            <RotateCcw className="size-3" />
+            Mặc định
+          </Button>
+          {onCollapse && (
+            <Button
+              variant="ghost"
+              size="icon-sm"
+              onClick={onCollapse}
+              className="h-7 w-7 text-slate-500 hover:text-[#0F172A]"
+              title="Thu gọn bảng thông số để mở rộng không gian rập"
+            >
+              <PanelLeftClose className="size-3.5" />
+            </Button>
+          )}
+        </div>
       </div>
 
       {/* Scrollable form + realtime formulas */}

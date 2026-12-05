@@ -85,7 +85,7 @@ interface CadCanvasProps {
 
 type ActiveTool = "pan" | "measure";
 
-const RULER_SIZE = 28; // px
+const RULER_SIZE = 22; // px — slim precision ruler for maximum pattern space
 const MIN_SCALE = 0.08;
 const MAX_SCALE = 6.0;
 
@@ -713,11 +713,11 @@ export const CadCanvas = forwardRef<CadCanvasHandle, CadCanvasProps>(
   return (
     <TooltipProvider delayDuration={200}>
       <div className="relative flex h-full flex-col bg-[#F8FAFC] select-none overflow-hidden">
-        {/* Top CAD Canvas Toolbar */}
-        <div className="z-20 flex flex-wrap items-center justify-between gap-2 border-b border-[#E2E8F0] bg-white px-3 py-2">
+        {/* Top CAD Canvas Toolbar — slim single-row layout */}
+        <div className="z-20 flex flex-wrap items-center justify-between gap-1.5 border-b border-[#E2E8F0] bg-white px-2.5 py-1.5">
           {/* Left: Tools & Zoom */}
           <div className="flex items-center gap-1">
-            <div className="flex items-center rounded-lg border border-[#E2E8F0] bg-slate-50 p-0.5">
+            <div className="flex items-center rounded-md border border-[#E2E8F0] bg-slate-50 p-0.5">
               <Tooltip>
                 <TooltipTrigger asChild>
                   <button
@@ -728,14 +728,14 @@ export const CadCanvas = forwardRef<CadCanvasHandle, CadCanvasProps>(
                       setMeasureB(null);
                     }}
                     className={cn(
-                      "inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition-all cursor-pointer",
+                      "inline-flex items-center gap-1 rounded px-2 py-0.5 text-[11px] font-medium transition-all cursor-pointer",
                       tool === "pan"
                         ? "bg-white text-[#4F46E5] shadow-2xs"
                         : "text-slate-600 hover:text-[#0F172A]"
                     )}
                   >
-                    <Hand className="size-3.5" />
-                    <span className="hidden xl:inline">Di chuyển</span>
+                    <Hand className="size-3" />
+                    <span className="hidden lg:inline">Di chuyển</span>
                   </button>
                 </TooltipTrigger>
                 <TooltipContent>Kéo thả di chuyển bàn vẽ (Pan)</TooltipContent>
@@ -747,14 +747,14 @@ export const CadCanvas = forwardRef<CadCanvasHandle, CadCanvasProps>(
                     type="button"
                     onClick={() => setTool("measure")}
                     className={cn(
-                      "inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition-all cursor-pointer",
+                      "inline-flex items-center gap-1 rounded px-2 py-0.5 text-[11px] font-medium transition-all cursor-pointer",
                       tool === "measure"
                         ? "bg-white text-[#4F46E5] shadow-2xs"
                         : "text-slate-600 hover:text-[#0F172A]"
                     )}
                   >
-                    <Ruler className="size-3.5" />
-                    <span className="hidden xl:inline">Thước đo</span>
+                    <Ruler className="size-3" />
+                    <span className="hidden lg:inline">Thước đo</span>
                   </button>
                 </TooltipTrigger>
                 <TooltipContent>
@@ -763,7 +763,7 @@ export const CadCanvas = forwardRef<CadCanvasHandle, CadCanvasProps>(
               </Tooltip>
             </div>
 
-            <div className="mx-1 h-5 w-px bg-[#E2E8F0]" />
+            <div className="mx-0.5 h-4 w-px bg-[#E2E8F0]" />
 
             <div className="flex items-center gap-0.5">
               <Tooltip>
@@ -772,6 +772,7 @@ export const CadCanvas = forwardRef<CadCanvasHandle, CadCanvasProps>(
                     variant="ghost"
                     size="icon-sm"
                     onClick={() => zoomBy(1 / 1.2)}
+                    className="h-6 w-6"
                   >
                     <ZoomOut className="size-3.5" />
                   </Button>
@@ -779,7 +780,7 @@ export const CadCanvas = forwardRef<CadCanvasHandle, CadCanvasProps>(
                 <TooltipContent>Thu nhỏ (Zoom Out)</TooltipContent>
               </Tooltip>
 
-              <span className="min-w-12 text-center font-mono text-[11px] font-semibold text-slate-700 tabular-nums">
+              <span className="min-w-10 text-center font-mono text-[10.5px] font-semibold text-slate-700 tabular-nums">
                 {Math.round(scale * 100)}%
               </span>
 
@@ -789,6 +790,7 @@ export const CadCanvas = forwardRef<CadCanvasHandle, CadCanvasProps>(
                     variant="ghost"
                     size="icon-sm"
                     onClick={() => zoomBy(1.2)}
+                    className="h-6 w-6"
                   >
                     <ZoomIn className="size-3.5" />
                   </Button>
@@ -801,8 +803,8 @@ export const CadCanvas = forwardRef<CadCanvasHandle, CadCanvasProps>(
                   <Button
                     variant="outline"
                     size="sm"
-                    onClick={() => fitBoxToViewport(grading.combinedBbox, 64)}
-                    className="ml-1 h-7 gap-1 px-2 text-[11px]"
+                    onClick={() => fitBoxToViewport(grading.combinedBbox, 48)}
+                    className="ml-0.5 h-6 gap-1 px-2 text-[10.5px]"
                   >
                     <Maximize2 className="size-3" />
                     Vừa khung
@@ -814,14 +816,14 @@ export const CadCanvas = forwardRef<CadCanvasHandle, CadCanvasProps>(
           </div>
 
           {/* Right: Layer Toggles & Nested Size Pills */}
-          <div className="flex flex-wrap items-center gap-1.5">
+          <div className="flex flex-wrap items-center gap-1">
             {/* Nested Grading master toggle + Size badges */}
-            <div className="flex items-center gap-1 rounded-lg border border-[#E2E8F0] bg-slate-50 px-1.5 py-0.5">
+            <div className="flex items-center gap-0.5 rounded-md border border-[#E2E8F0] bg-slate-50 px-1 py-0.5">
               <button
                 type="button"
                 onClick={() => onToggleLayer("nestedGrading")}
                 className={cn(
-                  "inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-semibold transition-colors cursor-pointer",
+                  "inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10.5px] font-semibold transition-colors cursor-pointer",
                   layers.nestedGrading
                     ? "bg-[#4F46E5] text-white"
                     : "text-slate-600 hover:bg-white"
@@ -839,7 +841,7 @@ export const CadCanvas = forwardRef<CadCanvasHandle, CadCanvasProps>(
                       type="button"
                       onClick={() => onToggleSize(sz.code)}
                       className={cn(
-                        "inline-flex items-center gap-1 rounded px-1.5 py-0.5 font-mono text-[11px] font-bold transition-all cursor-pointer border",
+                        "inline-flex items-center gap-1 rounded px-1.5 py-0.5 font-mono text-[10.5px] font-bold transition-all cursor-pointer border",
                         active
                           ? "bg-white text-[#0F172A] border-slate-300 shadow-2xs"
                           : "bg-transparent text-slate-400 border-transparent opacity-50 hover:opacity-80"
@@ -847,7 +849,7 @@ export const CadCanvas = forwardRef<CadCanvasHandle, CadCanvasProps>(
                       title={`Bật/tắt lớp Size ${sz.code}`}
                     >
                       <span
-                        className="size-2 rounded-full"
+                        className="size-1.5 rounded-full"
                         style={{ backgroundColor: sz.color }}
                       />
                       {sz.code}
@@ -864,7 +866,7 @@ export const CadCanvas = forwardRef<CadCanvasHandle, CadCanvasProps>(
                     type="button"
                     onClick={onToggleAutoSmooth}
                     className={cn(
-                      "inline-flex items-center gap-1 rounded-md border px-2 py-1 text-[11px] font-semibold transition-colors cursor-pointer",
+                      "inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-[10.5px] font-semibold transition-colors cursor-pointer",
                       autoSmooth
                         ? "border-emerald-300 bg-emerald-50 text-emerald-700"
                         : "border-[#E2E8F0] bg-white text-slate-500 hover:text-slate-700"
@@ -896,7 +898,7 @@ export const CadCanvas = forwardRef<CadCanvasHandle, CadCanvasProps>(
                     type="button"
                     onClick={() => onToggleLayer(item.key)}
                     className={cn(
-                      "rounded-md border px-2 py-1 text-[11px] font-medium transition-colors cursor-pointer",
+                      "rounded border px-1.5 py-0.5 text-[10.5px] font-medium transition-colors cursor-pointer",
                       active
                         ? "border-indigo-200 bg-indigo-50/80 text-[#4F46E5]"
                         : "border-[#E2E8F0] bg-white text-slate-400 hover:text-slate-700"
@@ -913,7 +915,7 @@ export const CadCanvas = forwardRef<CadCanvasHandle, CadCanvasProps>(
                     type="button"
                     onClick={() => setShowDetailedCanvasLabels((v) => !v)}
                     className={cn(
-                      "rounded-md border px-2 py-1 text-[11px] font-medium transition-colors cursor-pointer",
+                      "rounded border px-1.5 py-0.5 text-[10.5px] font-medium transition-colors cursor-pointer",
                       showDetailedCanvasLabels
                         ? "border-indigo-200 bg-indigo-50/80 text-[#4F46E5]"
                         : "border-[#E2E8F0] bg-white text-slate-400 hover:text-slate-700"
@@ -923,7 +925,7 @@ export const CadCanvas = forwardRef<CadCanvasHandle, CadCanvasProps>(
                   </button>
                 </TooltipTrigger>
                 <TooltipContent>
-                  Bật/tắt chữ mô tả chi tiết trên rập (mặc định chỉ hiện mã gọn & hiển thị mô tả ở thanh dưới)
+                  Bật/tắt chữ mô tả chi tiết trên rập
                 </TooltipContent>
               </Tooltip>
             </div>
@@ -1374,117 +1376,82 @@ export const CadCanvas = forwardRef<CadCanvasHandle, CadCanvasProps>(
           </svg>
 
           {/* Compact Legend Floating Bottom-Left */}
-          <div className="pointer-events-none absolute bottom-3 left-10 z-20 flex flex-wrap items-center gap-3 rounded-lg border border-[#E2E8F0] bg-white/92 px-3 py-1.5 text-[10px] font-medium text-slate-600 shadow-xs backdrop-blur-xs">
-            <span className="inline-flex items-center gap-1.5">
-              <span className="h-0.5 w-4 bg-[#4F46E5]" />
-              Đường cắt (Cut)
+          <div className="pointer-events-none absolute bottom-2 left-8 z-20 flex items-center gap-2.5 rounded-md border border-[#E2E8F0] bg-white/90 px-2 py-0.5 text-[9.5px] font-medium text-slate-600 shadow-2xs backdrop-blur-xs">
+            <span className="inline-flex items-center gap-1">
+              <span className="h-0.5 w-3 bg-[#4F46E5]" />
+              Cắt
             </span>
-            <span className="inline-flex items-center gap-1.5">
-              <span className="h-0 w-4 border-t-[1.5px] border-dashed border-[#4F46E5]" />
-              Đường may (Sew)
+            <span className="inline-flex items-center gap-1">
+              <span className="h-0 w-3 border-t-[1.5px] border-dashed border-[#4F46E5]" />
+              May
             </span>
-            <span className="inline-flex items-center gap-1.5">
-              <span className="h-0.5 w-4 bg-[#0F766E]" />
+            <span className="inline-flex items-center gap-1">
+              <span className="h-0.5 w-3 bg-[#0F766E]" />
               Canh sợi
             </span>
-            <span className="inline-flex items-center gap-1.5">
-              <span className="size-2 rounded-full bg-[#7C3AED]" />
-              Dấu bấm
+            <span className="inline-flex items-center gap-1">
+              <span className="size-1.5 rounded-full bg-[#7C3AED]" />
+              Bấm
             </span>
           </div>
         </div>
 
-        {/* Dedicated Bottom Piece Detail Description Frame (per pattern-maker request!) */}
-        {inspectedPiece && (() => {
-          const matCode = getPieceMaterialCode(inspectedPiece);
-          const matMeta = MATERIAL_GROUP_META[matCode];
-          return (
-            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-indigo-200/80 bg-indigo-50/45 px-3 py-1.5 text-[11px]">
-              <div className="flex flex-wrap items-center gap-2 min-w-0">
-                <span className="inline-flex items-center gap-1 rounded bg-[#4F46E5] px-1.5 py-0.5 font-mono text-[10px] font-bold text-white">
-                  <Info className="size-3" />
+        {/* Single Slim Compact Bottom Status & Piece Info Bar (~28px tall for maximum pattern area) */}
+        <div className="flex h-7 shrink-0 items-center justify-between gap-3 border-t border-[#E2E8F0] bg-slate-50/90 px-2.5 text-[10.5px] text-slate-600 overflow-hidden">
+          {inspectedPiece ? (() => {
+            const matCode = getPieceMaterialCode(inspectedPiece);
+            const matMeta = MATERIAL_GROUP_META[matCode];
+            return (
+              <div className="flex items-center gap-2 min-w-0 overflow-hidden">
+                <span className="inline-flex items-center gap-1 rounded bg-[#4F46E5] px-1.5 py-0.5 font-mono text-[9.5px] font-bold text-white shrink-0">
+                  <Info className="size-2.5" />
                   {inspectedPiece.code}
                 </span>
-                <span className="font-semibold text-[#0F172A] truncate">
+                <span className="font-semibold text-[#0F172A] truncate max-w-[180px] xl:max-w-[240px]">
                   {inspectedPiece.name}
-                </span>
-                <span className="hidden xl:inline text-slate-500 text-[10.5px]">
-                  ({inspectedPiece.englishName})
                 </span>
                 <span
                   className={cn(
-                    "rounded border px-1.5 py-0.5 font-mono text-[10px] font-semibold",
+                    "hidden sm:inline rounded border px-1 py-0 font-mono text-[9.5px] font-semibold shrink-0",
                     matMeta.bgClass
                   )}
                 >
-                  {inspectedPiece.fabricGroup ?? matMeta.shortLabel}
+                  {matCode}
                 </span>
-                <span className="rounded border border-[#E2E8F0] bg-white px-1.5 py-0.5 font-mono text-[10px] font-semibold text-slate-700">
-                  {inspectedPiece.cutNote} • BASE {grading.baseSize}
+                <span className="hidden md:inline font-mono text-[10px] text-slate-500 shrink-0">
+                  {inspectedPiece.cutNote} • {grading.baseSize}
                 </span>
-              </div>
-
-              <div className="flex flex-wrap items-center gap-3 font-mono text-[10.5px] text-slate-600 tabular-nums shrink-0">
-                <span>
-                  KT:{" "}
+                <span className="hidden lg:inline text-slate-300">|</span>
+                <span className="hidden lg:inline font-mono text-[10px] tabular-nums shrink-0">
+                  KT{" "}
                   <strong className="text-[#0F172A]">
-                    {formatMm(inspectedPiece.metrics.widthMm, userEnv, 1)} ×{" "}
+                    {formatMm(inspectedPiece.metrics.widthMm, userEnv, 1)}×
                     {formatMm(inspectedPiece.metrics.heightMm, userEnv, 1)}
                   </strong>
                 </span>
-                <span>
-                  Chu vi may:{" "}
+                <span className="hidden xl:inline font-mono text-[10px] tabular-nums shrink-0">
+                  CV{" "}
                   <strong className="text-[#4F46E5]">
                     {formatMm(inspectedPiece.metrics.sewPerimeterMm, userEnv)}
                   </strong>
                 </span>
-                <span>
-                  Bấm:{" "}
-                  <strong className="text-[#0F172A]">
-                    {inspectedPiece.notches.length}
-                  </strong>
-                </span>
-                <span className="hidden sm:inline">
-                  DT:{" "}
-                  <strong className="text-[#0F172A]">
-                    {roundCm(inspectedPiece.metrics.areaMm2 / 1_000_000, 3)} m²
-                  </strong>
+                <span className="hidden xl:inline font-mono text-[10px] tabular-nums shrink-0">
+                  Bấm <strong className="text-[#0F172A]">{inspectedPiece.notches.length}</strong>
                 </span>
               </div>
-            </div>
-          );
-        })()}
+            );
+          })() : (
+            <div />
+          )}
 
-        {/* Bottom CAD Coordinate & Status Bar */}
-        <div className="flex items-center justify-between border-t border-[#E2E8F0] bg-white px-3 py-1.5 text-[11px] text-slate-500">
-          <div className="flex items-center gap-4 font-mono tabular-nums">
-            <span>
-              X:{" "}
-              <strong className="text-[#0F172A]">
-                {cursorWorld ? formatMm(cursorWorld.x, userEnv) : "—"}
-              </strong>
+          <div className="flex items-center gap-2.5 font-mono text-[10px] tabular-nums shrink-0">
+            <span className="hidden sm:inline text-slate-500">
+              X <strong className="text-[#0F172A]">{cursorWorld ? formatMm(cursorWorld.x, userEnv) : "—"}</strong>{" "}
+              Y <strong className="text-[#0F172A]">{cursorWorld ? formatMm(cursorWorld.y, userEnv) : "—"}</strong>
             </span>
-            <span>
-              Y:{" "}
-              <strong className="text-[#0F172A]">
-                {cursorWorld ? formatMm(cursorWorld.y, userEnv) : "—"}
-              </strong>
-            </span>
-            {cursorWorld && (
-              <span className="hidden sm:inline text-slate-400">
-                ({cursorWorld.x.toFixed(1)} mm, {cursorWorld.y.toFixed(1)} mm)
-              </span>
-            )}
-          </div>
-          <div className="flex items-center gap-3 text-[11px]">
-            <span className="hidden md:inline text-slate-400">
-              {tool === "measure"
-                ? "Click 2 điểm để đo khoảng cách • ESC để xóa"
-                : "Di chuột / Click mảnh để xem mô tả chi tiết bên trên • Cuộn để Zoom"}
-            </span>
-            <span className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-slate-600">
-              {baseEntry?.geometry.pieces.length ?? 0} mảnh rập •{" "}
-              {userEnv.unitSystem === "imperial" ? "Imperial (in)" : "Metric (cm)"}
+            <span className="rounded bg-white border border-[#E2E8F0] px-1.5 py-0.5 text-[9.5px] font-semibold text-slate-600">
+              {baseEntry?.geometry.pieces.length ?? 0} mảnh •{" "}
+              {userEnv.unitSystem === "imperial" ? "in" : "cm"}
             </span>
           </div>
         </div>

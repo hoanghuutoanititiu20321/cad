@@ -19,7 +19,10 @@ import {
   Maximize,
   Ruler,
   ScanLine,
+  Scissors,
   SlidersHorizontal,
+  Trash2,
+  Undo2,
   Wand2,
 } from "lucide-react";
 import {
@@ -29,6 +32,7 @@ import {
   extractPiecesFromImageData,
   type DigitizeOptions,
   type ExtractedRawPiece,
+  type KnifeCutLine,
   type NormalizedRect,
 } from "@/lib/cad/imageDigitizer";
 import { roundCm } from "@/lib/cad/math";
@@ -67,7 +71,7 @@ interface ImageDigitizerModalProps {
   onApplyToStudio: (payload: DigitizedPatternPayload) => void;
 }
 
-type CanvasMode = "crop" | "calibrate";
+type CanvasMode = "crop" | "calibrate" | "knife";
 
 const MAX_PROCESS_DIM = 1100;
 
@@ -90,11 +94,13 @@ export function ImageDigitizerModal({
   const [showSourceImage, setShowSourceImage] = useState(true);
   const [sidebarTab, setSidebarTab] = useState<"setup" | "pieces">("setup");
 
-  // Drag states on SVG overlay (crop box drawing OR 2-point ruler calibration)
+  // Drag states on SVG overlay (crop box drawing, 2-point ruler calibration, OR knife split line)
   const [dragCropStart, setDragCropStart] = useState<Point2D | null>(null);
   const [calPointA, setCalPointA] = useState<Point2D | null>(null);
   const [calPointB, setCalPointB] = useState<Point2D | null>(null);
   const [isDraggingCal, setIsDraggingCal] = useState(false);
+  const [knifeDragStart, setKnifeDragStart] = useState<Point2D | null>(null);
+  const [knifeDragEnd, setKnifeDragEnd] = useState<Point2D | null>(null);
 
   // 1:1 Scaling mode: either 2-point ruler OR reference piece target height
   const [calMode, setCalMode] = useState<"piece-ref" | "two-point">("piece-ref");
@@ -150,9 +156,12 @@ export function ImageDigitizerModal({
       setImgSize({ w, h });
       setSourceLabel(label);
       setRoi(suggestedRoi);
+      setOptions((prev) => ({ ...prev, knifeCuts: [] }));
       setPieceEdits({});
       setCalPointA(null);
       setCalPointB(null);
+      setKnifeDragStart(null);
+      setKnifeDragEnd(null);
       setSelectedPieceId(null);
     };
     img.onerror = () => {
@@ -275,6 +284,9 @@ export function ImageDigitizerModal({
 
     if (canvasMode === "crop") {
       setDragCropStart(pos);
+    } else if (canvasMode === "knife") {
+      setKnifeDragStart(pos);
+      setKnifeDragEnd(pos);
     } else {
       setCalMode("two-point");
       setCalPointA(pos);
@@ -301,6 +313,8 @@ export function ImageDigitizerModal({
           h: roundCm(y1 - y0, 4),
         });
       }
+    } else if (canvasMode === "knife" && knifeDragStart) {
+      setKnifeDragEnd(pos);
     } else if (canvasMode === "calibrate" && isDraggingCal) {
       setCalPointB(pos);
     }
@@ -310,7 +324,26 @@ export function ImageDigitizerModal({
     if (e.currentTarget.hasPointerCapture(e.pointerId)) {
       e.currentTarget.releasePointerCapture(e.pointerId);
     }
+    if (canvasMode === "knife" && knifeDragStart && knifeDragEnd) {
+      const dist = Math.hypot(
+        knifeDragEnd.x - knifeDragStart.x,
+        knifeDragEnd.y - knifeDragStart.y
+      );
+      if (dist >= 4) {
+        const nextCut: KnifeCutLine = {
+          id: `cut-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          a: knifeDragStart,
+          b: knifeDragEnd,
+        };
+        setOptions((prev) => ({
+          ...prev,
+          knifeCuts: [...(prev.knifeCuts ?? []), nextCut],
+        }));
+      }
+    }
     setDragCropStart(null);
+    setKnifeDragStart(null);
+    setKnifeDragEnd(null);
     setIsDraggingCal(false);
   };
 
@@ -640,10 +673,34 @@ export function ImageDigitizerModal({
                       />
                     </div>
 
-                    <div className="grid grid-cols-2 gap-2">
+                    <div className="grid grid-cols-3 gap-1.5">
+                      <div className="space-y-1">
+                        <Label
+                          className="text-[10px] text-slate-500"
+                          title="Tự động tách 2 mảnh rập đặt sát nhau mà không làm co kích thước"
+                        >
+                          Tách khe (px)
+                        </Label>
+                        <Input
+                          type="number"
+                          min={0}
+                          max={3}
+                          value={options.separateGapPx}
+                          onChange={(e) =>
+                            setOptions((o) => ({
+                              ...o,
+                              separateGapPx: Math.max(
+                                0,
+                                Math.min(3, parseInt(e.target.value || "0", 10) || 0)
+                              ),
+                            }))
+                          }
+                          className="h-7 bg-white font-mono text-xs text-right"
+                        />
+                      </div>
                       <div className="space-y-1">
                         <Label className="text-[10px] text-slate-500">
-                          Bù nét đứt (Close px)
+                          Bù đứt (px)
                         </Label>
                         <Input
                           type="number"
@@ -664,7 +721,7 @@ export function ImageDigitizerModal({
                       </div>
                       <div className="space-y-1">
                         <Label className="text-[10px] text-slate-500">
-                          Lọc nhiễu nhỏ (% ROI)
+                          Lọc nhiễu (%)
                         </Label>
                         <Input
                           type="number"
@@ -685,6 +742,42 @@ export function ImageDigitizerModal({
                         />
                       </div>
                     </div>
+
+                    {(options.knifeCuts?.length ?? 0) > 0 && (
+                      <div className="flex items-center justify-between gap-2 rounded-lg border border-rose-200 bg-rose-50/70 px-2.5 py-1.5 text-[11px]">
+                        <span className="inline-flex items-center gap-1.5 font-semibold text-rose-700">
+                          <Scissors className="size-3.5" />
+                          Dao tách: {options.knifeCuts?.length} nét
+                        </span>
+                        <div className="flex items-center gap-1">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setOptions((o) => ({
+                                ...o,
+                                knifeCuts: (o.knifeCuts ?? []).slice(0, -1),
+                              }))
+                            }
+                            className="inline-flex items-center gap-1 rounded border border-rose-200 bg-white px-1.5 py-0.5 text-[10px] font-semibold text-rose-700 hover:bg-rose-50 cursor-pointer"
+                            title="Hoàn tác nét cắt gần nhất"
+                          >
+                            <Undo2 className="size-3" />
+                            Lùi
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setOptions((o) => ({ ...o, knifeCuts: [] }))
+                            }
+                            className="inline-flex items-center gap-1 rounded border border-rose-200 bg-white px-1.5 py-0.5 text-[10px] font-semibold text-slate-600 hover:text-rose-700 cursor-pointer"
+                            title="Xóa toàn bộ nét dao cắt"
+                          >
+                            <Trash2 className="size-3" />
+                            Xóa
+                          </button>
+                        </div>
+                      </div>
+                    )}
 
                     <div className="flex items-center justify-between rounded-lg border border-[#E2E8F0] bg-white px-2.5 py-2">
                       <Label className="text-[11px] font-medium cursor-pointer">
@@ -982,10 +1075,46 @@ export function ImageDigitizerModal({
                     <Ruler className="size-3.5" />
                     Kéo thước chuẩn 1:1
                   </button>
+                  <button
+                    type="button"
+                    onClick={() => setCanvasMode("knife")}
+                    className={cn(
+                      "inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-[11px] font-semibold transition-all cursor-pointer",
+                      canvasMode === "knife"
+                        ? "bg-rose-600 text-white shadow-2xs"
+                        : "text-slate-600 hover:text-[#0F172A]"
+                    )}
+                    title="Kéo đường dao rạch tách 2 mảnh rập bị dính nhau"
+                  >
+                    <Scissors className="size-3.5" />
+                    Dao tách mảnh
+                    {(options.knifeCuts?.length ?? 0) > 0 && (
+                      <span className="rounded-full bg-white/25 px-1 font-mono text-[9.5px]">
+                        {options.knifeCuts?.length}
+                      </span>
+                    )}
+                  </button>
                 </div>
 
                 {imageData && (
                   <>
+                    {(options.knifeCuts?.length ?? 0) > 0 && (
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        onClick={() =>
+                          setOptions((o) => ({
+                            ...o,
+                            knifeCuts: (o.knifeCuts ?? []).slice(0, -1),
+                          }))
+                        }
+                        className="h-7 px-2 text-[11px] border-rose-200 text-rose-700 hover:bg-rose-50"
+                        title="Hoàn tác đường dao gần nhất"
+                      >
+                        <Undo2 className="size-3" />
+                        Lùi cắt
+                      </Button>
+                    )}
                     <Button
                       variant="outline"
                       size="sm"
@@ -1098,7 +1227,11 @@ export function ImageDigitizerModal({
                     onPointerUp={handleSvgPointerUp}
                     className={cn(
                       "h-full w-full select-none touch-none",
-                      canvasMode === "crop" ? "cursor-crosshair" : "cursor-cell"
+                      canvasMode === "crop"
+                        ? "cursor-crosshair"
+                        : canvasMode === "knife"
+                          ? "cursor-crosshair"
+                          : "cursor-cell"
                     )}
                   >
                     {/* Source 2D Pattern Image */}
@@ -1211,6 +1344,63 @@ export function ImageDigitizerModal({
                       );
                     })}
 
+                    {/* Saved & Active Knife Split Lines (Dao tách mảnh) */}
+                    {(options.knifeCuts ?? []).map((cut) => (
+                      <g key={cut.id} className="pointer-events-none">
+                        <line
+                          x1={cut.a.x}
+                          y1={cut.a.y}
+                          x2={cut.b.x}
+                          y2={cut.b.y}
+                          stroke="#FFFFFF"
+                          strokeWidth={4.2}
+                          vectorEffect="non-scaling-stroke"
+                        />
+                        <line
+                          x1={cut.a.x}
+                          y1={cut.a.y}
+                          x2={cut.b.x}
+                          y2={cut.b.y}
+                          stroke="#E11D48"
+                          strokeWidth={2.2}
+                          strokeDasharray="6 3"
+                          vectorEffect="non-scaling-stroke"
+                        />
+                        <circle
+                          cx={cut.a.x}
+                          cy={cut.a.y}
+                          r={3.5}
+                          fill="#E11D48"
+                          stroke="#FFFFFF"
+                          strokeWidth={1.2}
+                        />
+                        <circle
+                          cx={cut.b.x}
+                          cy={cut.b.y}
+                          r={3.5}
+                          fill="#E11D48"
+                          stroke="#FFFFFF"
+                          strokeWidth={1.2}
+                        />
+                      </g>
+                    ))}
+                    {knifeDragStart && knifeDragEnd && (
+                      <g className="pointer-events-none">
+                        <line
+                          x1={knifeDragStart.x}
+                          y1={knifeDragStart.y}
+                          x2={knifeDragEnd.x}
+                          y2={knifeDragEnd.y}
+                          stroke="#F43F5E"
+                          strokeWidth={2.4}
+                          strokeDasharray="5 3"
+                          vectorEffect="non-scaling-stroke"
+                        />
+                        <circle cx={knifeDragStart.x} cy={knifeDragStart.y} r={4} fill="#F43F5E" />
+                        <circle cx={knifeDragEnd.x} cy={knifeDragEnd.y} r={4} fill="#F43F5E" />
+                      </g>
+                    )}
+
                     {/* 2-Point Calibration Ruler Line */}
                     {calPointA && calPointB && calPixelDist > 2 && (
                       <g className="pointer-events-none">
@@ -1247,10 +1437,16 @@ export function ImageDigitizerModal({
                   {/* Bottom Floating Hint Bar */}
                   <div className="pointer-events-none absolute bottom-2.5 left-3 right-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200/90 bg-white/92 px-3 py-1.5 text-[10.5px] text-slate-600 shadow-xs backdrop-blur-xs">
                     <span className="inline-flex items-center gap-1.5 font-medium">
-                      <FlipHorizontal2 className="size-3.5 text-[#4F46E5]" />
+                      {canvasMode === "knife" ? (
+                        <Scissors className="size-3.5 text-rose-600" />
+                      ) : (
+                        <FlipHorizontal2 className="size-3.5 text-[#4F46E5]" />
+                      )}
                       {canvasMode === "crop"
                         ? "Kéo chuột trái trên ảnh để khoanh vùng chứa các mảnh rập 2D"
-                        : "Kéo chuột trái nối 2 điểm chuẩn kích thước thực tế trên ảnh"}
+                        : canvasMode === "knife"
+                          ? "Kéo chuột trái rạch 1 đường dao ngang khe hở để tách riêng 2 mảnh rập bị dính nhau"
+                          : "Kéo chuột trái nối 2 điểm chuẩn kích thước thực tế trên ảnh"}
                     </span>
                     <span className="font-mono text-[10px] text-slate-500">
                       {sourceLabel} • {imgSize.w}×{imgSize.h}px

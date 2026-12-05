@@ -50,6 +50,12 @@ export function generateBaggyJeanGrading(
   const baseIdx = SIZE_INDEX[baseSize];
 
   const waistStep = overrides?.waistStepCm ?? BAGGY_JEAN_GRADE_RULES.waistStepCm;
+  const hipStep = overrides?.hipStepCm ?? BAGGY_JEAN_GRADE_RULES.hipStepCm;
+  const thighStep = overrides?.thighStepCm ?? BAGGY_JEAN_GRADE_RULES.thighStepCm;
+  const kneeStep = overrides?.kneeStepCm ?? BAGGY_JEAN_GRADE_RULES.kneeStepCm;
+  const hemStep = overrides?.hemOpeningStepCm ?? BAGGY_JEAN_GRADE_RULES.hemStepCm;
+  const frontRiseStep = overrides?.frontRiseStepCm ?? BAGGY_JEAN_GRADE_RULES.frontRiseStepCm;
+  const backRiseStep = overrides?.backRiseStepCm ?? BAGGY_JEAN_GRADE_RULES.backRiseStepCm;
   const inseamStep =
     overrides?.skirtLengthStepCm !== undefined
       ? overrides.skirtLengthStepCm
@@ -68,21 +74,12 @@ export function generateBaggyJeanGrading(
   const xlParams: ParamValues = {
     ...rawBaseParams,
     waist: roundCm(base.waist + xlDelta * waistStep, 2),
-    hip: roundCm(base.hip + xlDelta * BAGGY_JEAN_GRADE_RULES.hipStepCm, 2),
-    thigh: roundCm(base.thigh + xlDelta * BAGGY_JEAN_GRADE_RULES.thighStepCm, 2),
-    knee: roundCm(base.knee + xlDelta * BAGGY_JEAN_GRADE_RULES.kneeStepCm, 2),
-    hemOpening: roundCm(
-      base.hemOpening + xlDelta * BAGGY_JEAN_GRADE_RULES.hemStepCm,
-      2
-    ),
-    frontRise: roundCm(
-      base.frontRise + xlDelta * BAGGY_JEAN_GRADE_RULES.frontRiseStepCm,
-      2
-    ),
-    backRise: roundCm(
-      base.backRise + xlDelta * BAGGY_JEAN_GRADE_RULES.backRiseStepCm,
-      2
-    ),
+    hip: roundCm(base.hip + xlDelta * hipStep, 2),
+    thigh: roundCm(base.thigh + xlDelta * thighStep, 2),
+    knee: roundCm(base.knee + xlDelta * kneeStep, 2),
+    hemOpening: roundCm(base.hemOpening + xlDelta * hemStep, 2),
+    frontRise: roundCm(base.frontRise + xlDelta * frontRiseStep, 2),
+    backRise: roundCm(base.backRise + xlDelta * backRiseStep, 2),
     inseam: roundCm(base.inseam + xlDelta * inseamStep, 2),
   };
 
@@ -117,28 +114,16 @@ export function generateBaggyJeanGrading(
   const entries: GradedSizeEntry[] = SIZE_DEFINITIONS.map((def) => {
     const step = SIZE_INDEX[def.code] - baseIdx;
     const sizeWaist = roundCm(Math.max(54, base.waist + step * waistStep), 2);
-    const sizeHip = roundCm(
-      Math.max(76, base.hip + step * BAGGY_JEAN_GRADE_RULES.hipStepCm),
-      2
-    );
-    const sizeThigh = roundCm(
-      Math.max(44, base.thigh + step * BAGGY_JEAN_GRADE_RULES.thighStepCm),
-      2
-    );
-    const sizeKnee = roundCm(
-      Math.max(32, base.knee + step * BAGGY_JEAN_GRADE_RULES.kneeStepCm),
-      2
-    );
-    const sizeHem = roundCm(
-      Math.max(26, base.hemOpening + step * BAGGY_JEAN_GRADE_RULES.hemStepCm),
-      2
-    );
+    const sizeHip = roundCm(Math.max(76, base.hip + step * hipStep), 2);
+    const sizeThigh = roundCm(Math.max(44, base.thigh + step * thighStep), 2);
+    const sizeKnee = roundCm(Math.max(32, base.knee + step * kneeStep), 2);
+    const sizeHem = roundCm(Math.max(26, base.hemOpening + step * hemStep), 2);
     const sizeFrontRise = roundCm(
-      Math.max(17, base.frontRise + step * BAGGY_JEAN_GRADE_RULES.frontRiseStepCm),
+      Math.max(17, base.frontRise + step * frontRiseStep),
       2
     );
     const sizeBackRise = roundCm(
-      Math.max(26, base.backRise + step * BAGGY_JEAN_GRADE_RULES.backRiseStepCm),
+      Math.max(26, base.backRise + step * backRiseStep),
       2
     );
     const sizeInseam = roundCm(Math.max(55, base.inseam + step * inseamStep), 2);

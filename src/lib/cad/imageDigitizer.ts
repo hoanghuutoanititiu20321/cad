@@ -46,28 +46,41 @@ export interface NormalizedRect {
   h: number;
 }
 
+export interface KnifeCutLine {
+  id: string;
+  /** Endpoints in full-image pixel coordinates */
+  a: Point2D;
+  b: Point2D;
+}
+
 export interface DigitizeOptions {
-  /** Euclidean RGB distance from detected background color to mark as foreground (default 30) */
+  /** Euclidean RGB distance from detected background color to mark as foreground (default 42) */
   threshold: number;
-  /** Morphological closing radius in pixels to bridge dashed outlines (0..4, default 1) */
+  /** Morphological closing radius in pixels to bridge dashed outlines (0..4, default 0) */
   closeGapPx: number;
-  /** Ignore tiny text/noise islands below this % of ROI area (default 0.35) */
+  /** Marker-controlled erosion radius (0..3, default 1) to separate touching pieces without shrinking them */
+  separateGapPx: number;
+  /** Ignore tiny text/noise islands below this % of ROI area (default 0.45) */
   minAreaPct: number;
-  /** Ramer-Douglas-Peucker simplification epsilon in pixels (default 1.8) */
+  /** Ramer-Douglas-Peucker simplification epsilon in pixels (default 1.5) */
   simplifyPx: number;
   /** Convert smooth obtuse chains into C1 cubic Bezier curves while keeping sharp corners crisp */
   smoothCurves: boolean;
   /** Invert foreground/background polarity if needed */
   invertMask: boolean;
+  /** Optional user-drawn knife cut lines to slice touching pieces cleanly apart */
+  knifeCuts?: KnifeCutLine[];
 }
 
 export const DEFAULT_DIGITIZE_OPTIONS: DigitizeOptions = {
-  threshold: 30,
+  threshold: 42,
   closeGapPx: 0,
+  separateGapPx: 1,
   minAreaPct: 0.45,
-  simplifyPx: 1.6,
+  simplifyPx: 1.5,
   smoothCurves: true,
   invertMask: false,
+  knifeCuts: [],
 };
 
 export interface ExtractedRawPiece {
@@ -150,6 +163,33 @@ export function detectSuggestedPatternRoi(imageData: ImageData): NormalizedRect 
     colBlack[x] = blackCnt / Math.max(1, total);
   }
 
+  // Mark sheet columns (allow single thin vertical CAD outlines by smoothing over <= 8px black lines!)
+  const rawSheet = new Uint8Array(w);
+  for (let x = 0; x < w; x++) {
+    rawSheet[x] =
+      colBlack[x] < 0.72 && (colWhite[x] > 0.25 || colNeutral[x] > 0.7) ? 1 : 0;
+  }
+  // Bridge narrow vertical gaps (up to max(10, 2% of width) px) so straight vertical pattern seams never split a white sheet!
+  const maxThinLineGap = Math.max(10, Math.round(w * 0.02));
+  const isSheet = new Uint8Array(rawSheet);
+  let xScan = 0;
+  while (xScan < w) {
+    if (isSheet[xScan] === 0) {
+      const gapStart = xScan;
+      while (xScan < w && isSheet[xScan] === 0) xScan++;
+      const gapEnd = xScan;
+      if (
+        gapStart > 0 &&
+        gapEnd < w &&
+        gapEnd - gapStart <= maxThinLineGap
+      ) {
+        for (let k = gapStart; k < gapEnd; k++) isSheet[k] = 1;
+      }
+    } else {
+      xScan++;
+    }
+  }
+
   // Find longest contiguous horizontal span with high white/neutral ratio (a 2D CAD sheet panel!)
   let bestStart = 0;
   let bestEnd = w - 1;
@@ -157,8 +197,7 @@ export function detectSuggestedPatternRoi(imageData: ImageData): NormalizedRect 
   let runStart = -1;
 
   for (let x = 0; x <= w; x++) {
-    const isSheetCol =
-      x < w && colBlack[x] < 0.65 && (colWhite[x] > 0.28 || colNeutral[x] > 0.72);
+    const isSheetCol = x < w && isSheet[x] === 1;
     if (isSheetCol) {
       if (runStart === -1) runStart = x;
     } else if (runStart !== -1) {
@@ -179,10 +218,17 @@ export function detectSuggestedPatternRoi(imageData: ImageData): NormalizedRect 
     }
   }
 
-  // If the entire image is already a white sheet (>82% width), trim just black margins
+  // If the entire image is already a clean 2D pattern sheet (>84% width), return full sheet (minus 1% margin)
   const spanW = bestEnd - bestStart + 1;
-  if (bestScore < 0.12) {
-    return { x: 0.02, y: 0.02, w: 0.96, h: 0.96 };
+  if (bestScore < 0.12 || spanW >= w * 0.84) {
+    const rx = Math.max(0.01, bestStart / w);
+    const rx2 = Math.min(0.99, (bestEnd + 1) / w);
+    return {
+      x: roundCm(rx, 4),
+      y: 0.01,
+      w: roundCm(Math.max(0.2, rx2 - rx), 4),
+      h: 0.98,
+    };
   }
 
   // Now trim top screenshot borders & colored title text (e.g. blue "MẪU E312") + bottom taskbar inside [bestStart..bestEnd]
@@ -452,33 +498,99 @@ function rdpOpen(pts: Point2D[], epsSq: number): Point2D[] {
 }
 
 /**
- * Closed-loop Ramer-Douglas-Peucker simplification with mild pre-smoothing
- * so 1-pixel staircase noise turns into ultra-clean pattern CAD vertices!
+ * Reconstruct razor-sharp corners (e.g. 90° hem/cuff/waist corners) when pixel rasterization
+ * or JPEG anti-aliasing clipped a corner into a tiny 2–6 px 45° chamfer bevel!
+ */
+function reconstructSharpCorners(poly: Point2D[]): Point2D[] {
+  let pts = [...poly];
+  for (let pass = 0; pass < 2; pass++) {
+    const n = pts.length;
+    if (n < 5) break;
+
+    let perim = 0;
+    for (let i = 0; i < n; i++) {
+      const a = pts[i];
+      const b = pts[(i + 1) % n];
+      perim += Math.hypot(b.x - a.x, b.y - a.y);
+    }
+    const maxChamferLen = Math.max(8, perim * 0.022);
+
+    const removeFlags = new Uint8Array(n);
+    const replacements = new Map<number, Point2D>();
+    let changed = false;
+
+    for (let i = 0; i < n; i++) {
+      if (removeFlags[i] || removeFlags[(i + 1) % n]) continue;
+      const pPrev = pts[(i - 1 + n) % n];
+      const pA = pts[i];
+      const pB = pts[(i + 1) % n];
+      const pNext = pts[(i + 2) % n];
+
+      const chamferLen = Math.hypot(pB.x - pA.x, pB.y - pA.y);
+      if (chamferLen > maxChamferLen) continue;
+
+      const d1x = pA.x - pPrev.x;
+      const d1y = pA.y - pPrev.y;
+      const d2x = pNext.x - pB.x;
+      const d2y = pNext.y - pB.y;
+      const l1 = Math.hypot(d1x, d1y);
+      const l2 = Math.hypot(d2x, d2y);
+      // Flanking segments must be real straight edges meaningfully longer than the chamfer stub
+      if (l1 < Math.max(10, chamferLen * 1.4) || l2 < Math.max(10, chamferLen * 1.4)) {
+        continue;
+      }
+
+      // Compute angle between flanking edge directions (-d1 vs d2 gives interior corner angle)
+      const dot = Math.max(
+        -1,
+        Math.min(1, ((-d1x) * d2x + (-d1y) * d2y) / (l1 * l2))
+      );
+      const cornerDeg = (Math.acos(dot) * 180) / Math.PI;
+      if (cornerDeg < 45 || cornerDeg > 132) continue;
+
+      // Exact line-line intersection of pPrev->pA and pB->pNext
+      const det = d1x * d2y - d1y * d2x;
+      if (Math.abs(det) < 1e-4) continue;
+      const t = ((pB.x - pPrev.x) * d2y - (pB.y - pPrev.y) * d2x) / det;
+      const ix = pPrev.x + t * d1x;
+      const iy = pPrev.y + t * d1y;
+
+      const distA = Math.hypot(ix - pA.x, iy - pA.y);
+      const distB = Math.hypot(ix - pB.x, iy - pB.y);
+      if (distA <= chamferLen * 1.85 + 2 && distB <= chamferLen * 1.85 + 2) {
+        replacements.set(i, { x: roundCm(ix, 2), y: roundCm(iy, 2) });
+        removeFlags[(i + 1) % n] = 1;
+        changed = true;
+      }
+    }
+
+    if (!changed) break;
+    const nextPts: Point2D[] = [];
+    for (let i = 0; i < n; i++) {
+      if (removeFlags[i]) continue;
+      nextPts.push(replacements.get(i) ?? pts[i]);
+    }
+    pts = nextPts;
+  }
+  return pts;
+}
+
+/**
+ * Closed-loop Ramer-Douglas-Peucker simplification WITHOUT corner-destroying blur,
+ * followed by exact sharp-corner reconstruction so 90° pattern corners stay razor sharp!
  */
 function simplifyClosedContour(raw: Point2D[], epsilonPx: number): Point2D[] {
   const n = raw.length;
   if (n < 6) return raw;
 
-  // 1-pass gentle Laplacian smoothing to remove pixel stair-stepping without shrinking corners much
-  const smoothed: Point2D[] = new Array(n);
-  for (let i = 0; i < n; i++) {
-    const prev = raw[(i - 1 + n) % n];
-    const curr = raw[i];
-    const next = raw[(i + 1) % n];
-    smoothed[i] = {
-      x: 0.25 * prev.x + 0.5 * curr.x + 0.25 * next.x,
-      y: 0.25 * prev.y + 0.5 * curr.y + 0.25 * next.y,
-    };
-  }
-
-  // Find antipodal vertex pair (A, B) to split the closed loop cleanly
+  // Find antipodal vertex pair (A, B) directly on RAW pixel contour (zero corner rounding!)
   let idxA = 0;
   let idxB = Math.floor(n / 2);
   let maxD2 = -1;
-  const step = Math.max(1, Math.floor(n / 60));
+  const step = Math.max(1, Math.floor(n / 70));
   for (let i = 0; i < n; i += step) {
     for (let j = i + step; j < n; j += step) {
-      const d2 = (smoothed[i].x - smoothed[j].x) ** 2 + (smoothed[i].y - smoothed[j].y) ** 2;
+      const d2 = (raw[i].x - raw[j].x) ** 2 + (raw[i].y - raw[j].y) ** 2;
       if (d2 > maxD2) {
         maxD2 = d2;
         idxA = i;
@@ -487,9 +599,9 @@ function simplifyClosedContour(raw: Point2D[], epsilonPx: number): Point2D[] {
     }
   }
 
-  const arc1 = smoothed.slice(idxA, idxB + 1);
-  const arc2 = [...smoothed.slice(idxB), ...smoothed.slice(0, idxA + 1)];
-  const epsSq = Math.max(0.4, epsilonPx) ** 2;
+  const arc1 = raw.slice(idxA, idxB + 1);
+  const arc2 = [...raw.slice(idxB), ...raw.slice(0, idxA + 1)];
+  const epsSq = Math.max(0.45, epsilonPx) ** 2;
   const s1 = rdpOpen(arc1, epsSq);
   const s2 = rdpOpen(arc2, epsSq);
   const merged = [...s1.slice(0, -1), ...s2.slice(0, -1)];
@@ -498,7 +610,7 @@ function simplifyClosedContour(raw: Point2D[], epsilonPx: number): Point2D[] {
   const clean: Point2D[] = [];
   for (const p of merged) {
     const prev = clean[clean.length - 1];
-    if (!prev || Math.hypot(p.x - prev.x, p.y - prev.y) > 1.2) {
+    if (!prev || Math.hypot(p.x - prev.x, p.y - prev.y) > 1.4) {
       clean.push({ x: roundCm(p.x, 2), y: roundCm(p.y, 2) });
     }
   }
@@ -507,19 +619,25 @@ function simplifyClosedContour(raw: Point2D[], epsilonPx: number): Point2D[] {
     Math.hypot(
       clean[0].x - clean[clean.length - 1].x,
       clean[0].y - clean[clean.length - 1].y
-    ) <= 1.2
+    ) <= 1.4
   ) {
     clean.pop();
   }
-  return clean;
+
+  // Reconstruct any raster-chamfered 90° corners into crisp exact corner vertices!
+  return reconstructSharpCorners(clean);
 }
 
 /**
- * Identify sharp structural corners (< 138 deg) along a closed polygon.
+ * Identify sharp structural corners & straight-to-curve transition points along a closed polygon.
+ * Computed ONCE on Base Size so S, M, L, XL share 100% identical smooth/sharp topology!
  */
-function detectCornerIndices(poly: Point2D[], sharpDeg = 138): number[] {
+function detectCornerIndices(poly: Point2D[], sharpDeg = 148): number[] {
   const n = poly.length;
   if (n < 3) return [];
+  const bbox = computeBoundingBoxFromPoints(poly);
+  const longEdgeThresh = Math.max(24, Math.max(bbox.width, bbox.height) * 0.22);
+
   const corners: number[] = [];
   for (let i = 0; i < n; i++) {
     const prev = poly[(i - 1 + n) % n];
@@ -534,7 +652,12 @@ function detectCornerIndices(poly: Point2D[], sharpDeg = 138): number[] {
     if (l1 < 1e-4 || l2 < 1e-4) continue;
     const dot = Math.max(-1, Math.min(1, (v1x * v2x + v1y * v2y) / (l1 * l2)));
     const angle = (Math.acos(dot) * 180) / Math.PI;
-    if (angle < sharpDeg) {
+
+    // 1. Definite corner or sleeve-cap / shoulder transition (< 148°)
+    // 2. Long straight seam meeting a curved span (< 164°) -> prevents straight edge from bulging!
+    const isStraightToCurveBreak =
+      (l1 >= longEdgeThresh || l2 >= longEdgeThresh) && angle < 164;
+    if (angle < sharpDeg || isStraightToCurveBreak) {
       corners.push(i);
     }
   }
@@ -645,12 +768,139 @@ export function extractPiecesFromImageData(
     }
   }
 
-  // 5. Connected Components Labeling (4-connected keeps close pieces sharply separated!)
+  // 4B. Rasterize user-drawn Knife Split barrier lines cleanly into `solid` (3px barrier splits touching pieces!)
+  if (options.knifeCuts && options.knifeCuts.length > 0) {
+    for (const cut of options.knifeCuts) {
+      const ax = cut.a.x - rx0;
+      const ay = cut.a.y - ry0;
+      const bx = cut.b.x - rx0;
+      const by = cut.b.y - ry0;
+      const dist = Math.hypot(bx - ax, by - ay);
+      const steps = Math.max(2, Math.ceil(dist * 2));
+      for (let s = 0; s <= steps; s++) {
+        const px = Math.round(ax + ((bx - ax) * s) / steps);
+        const py = Math.round(ay + ((by - ay) * s) / steps);
+        for (let oy = -1; oy <= 1; oy++) {
+          for (let ox = -1; ox <= 1; ox++) {
+            const tx = px + ox;
+            const ty = py + oy;
+            if (tx >= 0 && tx < rw && ty >= 0 && ty < rh) {
+              solid[ty * rw + tx] = 0;
+            }
+          }
+        }
+      }
+    }
+  }
+
+  // 5. Marker-Controlled Watershed Separation (separates closely-spaced pieces like Yoke + Body WITHOUT shrinking!)
+  const sepR = Math.max(0, Math.min(3, Math.round(options.separateGapPx ?? 0)));
+  const seedMask = sepR > 0 ? erodeMask(solid, rw, rh, sepR) : solid;
+
   const labels = new Int32Array(rw * rh);
   const compQueue = new Int32Array(rw * rh);
   const minAreaPx = Math.max(80, Math.round(rw * rh * (options.minAreaPct / 100)));
   let nextLabel = 1;
 
+  // Step 5A: Label disconnected seed cores cleanly
+  for (let y = 0; y < rh; y++) {
+    for (let x = 0; x < rw; x++) {
+      const idx = y * rw + x;
+      if (!seedMask[idx] || labels[idx] !== 0) continue;
+
+      const lbl = nextLabel++;
+      let head = 0;
+      let tail = 0;
+      labels[idx] = lbl;
+      compQueue[tail++] = idx;
+
+      while (head < tail) {
+        const cur = compQueue[head++];
+        const cx = cur % rw;
+        const cy = (cur - cx) / rw;
+        const nbs = [
+          [cx - 1, cy],
+          [cx + 1, cy],
+          [cx, cy - 1],
+          [cx, cy + 1],
+        ];
+        for (const [nx, ny] of nbs) {
+          if (nx < 0 || ny < 0 || nx >= rw || ny >= rh) continue;
+          const nIdx = ny * rw + nx;
+          if (seedMask[nIdx] && labels[nIdx] === 0) {
+            labels[nIdx] = lbl;
+            compQueue[tail++] = nIdx;
+          }
+        }
+      }
+    }
+  }
+
+  // Step 5B: Expand seed labels simultaneously (multi-source BFS) back into `solid` so exact piece boundaries are restored 100%!
+  if (sepR > 0) {
+    let qH = 0;
+    let qT = 0;
+    const expandQ = new Int32Array(rw * rh);
+    for (let i = 0; i < rw * rh; i++) {
+      if (labels[i] > 0) {
+        expandQ[qT++] = i;
+      }
+    }
+    while (qH < qT) {
+      const cur = expandQ[qH++];
+      const lbl = labels[cur];
+      const cx = cur % rw;
+      const cy = (cur - cx) / rw;
+      const nbs = [
+        [cx - 1, cy],
+        [cx + 1, cy],
+        [cx, cy - 1],
+        [cx, cy + 1],
+      ];
+      for (const [nx, ny] of nbs) {
+        if (nx < 0 || ny < 0 || nx >= rw || ny >= rh) continue;
+        const nIdx = ny * rw + nx;
+        if (solid[nIdx] && labels[nIdx] === 0) {
+          labels[nIdx] = lbl;
+          expandQ[qT++] = nIdx;
+        }
+      }
+    }
+
+    // Also recover thin strips (like narrow neck binding <= 2*sepR px tall) that eroded completely away!
+    for (let y = 0; y < rh; y++) {
+      for (let x = 0; x < rw; x++) {
+        const idx = y * rw + x;
+        if (!solid[idx] || labels[idx] !== 0) continue;
+        const lbl = nextLabel++;
+        let head = 0;
+        let tail = 0;
+        labels[idx] = lbl;
+        compQueue[tail++] = idx;
+        while (head < tail) {
+          const cur = compQueue[head++];
+          const cx = cur % rw;
+          const cy = (cur - cx) / rw;
+          const nbs = [
+            [cx - 1, cy],
+            [cx + 1, cy],
+            [cx, cy - 1],
+            [cx, cy + 1],
+          ];
+          for (const [nx, ny] of nbs) {
+            if (nx < 0 || ny < 0 || nx >= rw || ny >= rh) continue;
+            const nIdx = ny * rw + nx;
+            if (solid[nIdx] && labels[nIdx] === 0) {
+              labels[nIdx] = lbl;
+              compQueue[tail++] = nIdx;
+            }
+          }
+        }
+      }
+    }
+  }
+
+  // Step 5C: Collect exact stats per surviving label
   interface CompInfo {
     label: number;
     startX: number;
@@ -661,74 +911,47 @@ export function extractPiecesFromImageData(
     maxY: number;
     area: number;
   }
-  const comps: CompInfo[] = [];
-
+  const compMap = new Map<number, CompInfo>();
   for (let y = 0; y < rh; y++) {
     for (let x = 0; x < rw; x++) {
-      const idx = y * rw + x;
-      if (!solid[idx] || labels[idx] !== 0) continue;
-
-      const lbl = nextLabel++;
-      let head = 0;
-      let tail = 0;
-      labels[idx] = lbl;
-      compQueue[tail++] = idx;
-
-      let minX = x;
-      let maxX = x;
-      let minY = y;
-      let maxY = y;
-      let area = 0;
-
-      while (head < tail) {
-        const cur = compQueue[head++];
-        const cx = cur % rw;
-        const cy = (cur - cx) / rw;
-        area++;
-        if (cx < minX) minX = cx;
-        if (cx > maxX) maxX = cx;
-        if (cy < minY) minY = cy;
-        if (cy > maxY) maxY = cy;
-
-        const nbs = [
-          [cx - 1, cy],
-          [cx + 1, cy],
-          [cx, cy - 1],
-          [cx, cy + 1],
-        ];
-        for (const [nx, ny] of nbs) {
-          if (nx < 0 || ny < 0 || nx >= rw || ny >= rh) continue;
-          const nIdx = ny * rw + nx;
-          if (solid[nIdx] && labels[nIdx] === 0) {
-            labels[nIdx] = lbl;
-            compQueue[tail++] = nIdx;
-          }
-        }
-      }
-
-      const bw = maxX - minX + 1;
-      const bh = maxY - minY + 1;
-      // Ignore tiny text/speckles, full-ROI background captures, or thin full-width screenshot borders
-      const isThinEdgeBar =
-        (minY <= 1 || maxY >= rh - 2) && bw > rw * 0.88 && bh < rh * 0.08;
-      if (
-        !isThinEdgeBar &&
-        area >= minAreaPx &&
-        area < rw * rh * 0.88 &&
-        bw >= 8 &&
-        bh >= 8
-      ) {
-        comps.push({
+      const lbl = labels[y * rw + x];
+      if (lbl === 0) continue;
+      const existing = compMap.get(lbl);
+      if (!existing) {
+        compMap.set(lbl, {
           label: lbl,
           startX: x,
           startY: y,
-          minX,
-          minY,
-          maxX,
-          maxY,
-          area,
+          minX: x,
+          minY: y,
+          maxX: x,
+          maxY: y,
+          area: 1,
         });
+      } else {
+        existing.area++;
+        if (x < existing.minX) existing.minX = x;
+        if (x > existing.maxX) existing.maxX = x;
+        if (y < existing.minY) existing.minY = y;
+        if (y > existing.maxY) existing.maxY = y;
       }
+    }
+  }
+
+  const comps: CompInfo[] = [];
+  for (const c of compMap.values()) {
+    const bw = c.maxX - c.minX + 1;
+    const bh = c.maxY - c.minY + 1;
+    const isThinEdgeBar =
+      (c.minY <= 1 || c.maxY >= rh - 2) && bw > rw * 0.88 && bh < rh * 0.08;
+    if (
+      !isThinEdgeBar &&
+      c.area >= minAreaPx &&
+      c.area < rw * rh * 0.88 &&
+      bw >= 8 &&
+      bh >= 8
+    ) {
+      comps.push(c);
     }
   }
 
@@ -855,7 +1078,7 @@ function unfoldPolygonHorizontal(
 }
 
 /**
- * Exact polygon normal offset (+offsetMm = outward, -offsetMm = inward) with safe miter clamping.
+ * Exact line-line miter offset (+offsetMm = outward, -offsetMm = inward) preserving 100% sharp 90° corners!
  */
 function offsetClosedPolygonSafe(verts: Point2D[], offsetMm: number): Point2D[] {
   const n = verts.length;
@@ -870,37 +1093,45 @@ function offsetClosedPolygonSafe(verts: Point2D[], offsetMm: number): Point2D[] 
   }
   const sign = area2 >= 0 ? 1 : -1;
 
-  // Outward unit normal for each edge
-  const edgeNormals: Point2D[] = [];
+  // Build shifted infinite edge lines
+  const shiftedLines: Array<{ p: Point2D; d: Point2D; nrm: Point2D }> = [];
   for (let i = 0; i < n; i++) {
     const a = verts[i];
     const b = verts[(i + 1) % n];
     const dx = b.x - a.x;
     const dy = b.y - a.y;
     const len = Math.hypot(dx, dy) || 1;
-    edgeNormals.push({
-      x: (sign * dy) / len,
-      y: (-sign * dx) / len,
+    const nx = (sign * dy) / len;
+    const ny = (-sign * dx) / len;
+    shiftedLines.push({
+      p: { x: a.x + nx * offsetMm, y: a.y + ny * offsetMm },
+      d: { x: dx, y: dy },
+      nrm: { x: nx, y: ny },
     });
   }
 
+  const maxMiterDist = Math.abs(offsetMm) * 2.8;
   const out: Point2D[] = [];
   for (let i = 0; i < n; i++) {
-    const nPrev = edgeNormals[(i - 1 + n) % n];
-    const nNext = edgeNormals[i];
-    const bx = nPrev.x + nNext.x;
-    const by = nPrev.y + nNext.y;
-    const bLen = Math.hypot(bx, by);
-    if (bLen < 1e-4) {
-      out.push(pt(verts[i].x + nNext.x * offsetMm, verts[i].y + nNext.y * offsetMm));
+    const l1 = shiftedLines[(i - 1 + n) % n];
+    const l2 = shiftedLines[i];
+    const det = l1.d.x * l2.d.y - l1.d.y * l2.d.x;
+    if (Math.abs(det) < 1e-4) {
+      out.push(pt(l2.p.x, l2.p.y));
     } else {
-      const ux = bx / bLen;
-      const uy = by / bLen;
-      const cosHalf = Math.max(0.55, ux * nNext.x + uy * nNext.y);
-      const scale = Math.min(1.65, 1 / cosHalf);
-      out.push(
-        pt(verts[i].x + ux * offsetMm * scale, verts[i].y + uy * offsetMm * scale)
-      );
+      const t =
+        ((l2.p.x - l1.p.x) * l2.d.y - (l2.p.y - l1.p.y) * l2.d.x) / det;
+      const ix = l1.p.x + t * l1.d.x;
+      const iy = l1.p.y + t * l1.d.y;
+      const dist = Math.hypot(ix - verts[i].x, iy - verts[i].y);
+      if (dist <= maxMiterDist) {
+        out.push(pt(ix, iy));
+      } else {
+        const vx = ix - verts[i].x;
+        const vy = iy - verts[i].y;
+        const scale = maxMiterDist / (dist || 1);
+        out.push(pt(verts[i].x + vx * scale, verts[i].y + vy * scale));
+      }
     }
   }
   return out;
@@ -908,12 +1139,14 @@ function offsetClosedPolygonSafe(verts: Point2D[], offsetMm: number): Point2D[] 
 
 /**
  * Convert a closed vertex ring into a corner-preserving C1 smooth VectorPath (Lines at corners, Cubic Beziers on curves!).
+ * Accepts `fixedCornerIndices` computed ONCE on Base Size so S, M, L, XL share 100% identical curve/corner topology!
  */
 function closedPolygonToVectorPath(
   id: string,
   kind: "cut" | "sew",
   verts: Point2D[],
-  smoothCurves: boolean
+  smoothCurves: boolean,
+  fixedCornerIndices?: number[]
 ): VectorPath {
   const n = verts.length;
   if (n < 3) {
@@ -933,7 +1166,9 @@ function closedPolygonToVectorPath(
     };
   }
 
-  const corners = detectCornerIndices(verts, 136);
+  const corners = (
+    fixedCornerIndices ?? detectCornerIndices(verts, 148)
+  ).filter((idx) => idx >= 0 && idx < n);
   // If no sharp corners (e.g. oval/circle), wrap smoothly all the way around
   if (corners.length === 0) {
     const chain = [...verts, verts[0]];
@@ -943,7 +1178,7 @@ function closedPolygonToVectorPath(
       closed: true,
       segments: [
         { type: "M", to: verts[0] },
-        ...catmullRomChainToBeziers(chain, 0.32),
+        ...catmullRomChainToBeziers(chain, 0.28),
         { type: "Z" },
       ],
     };
@@ -964,7 +1199,7 @@ function closedPolygonToVectorPath(
     if (chain.length === 2) {
       segments.push({ type: "L", to: chain[1] });
     } else {
-      segments.push(...catmullRomChainToBeziers(chain, 0.32));
+      segments.push(...catmullRomChainToBeziers(chain, 0.28));
     }
   }
   segments.push({ type: "Z" });
@@ -1001,6 +1236,8 @@ export function buildDigitizedGradingResult(
   interface PreparedPiece {
     raw: ExtractedRawPiece;
     basePolyMm: Point2D[];
+    /** Corner vertex indices frozen ONCE from Base Size so S, M, L, XL NEVER diverge in smoothness! */
+    baseCornerIndices: number[];
     centroidMm: Point2D;
     widthMm: number;
     heightMm: number;
@@ -1052,6 +1289,7 @@ export function buildDigitizedGradingResult(
     prepared.push({
       raw: item.raw,
       basePolyMm: placedPoly,
+      baseCornerIndices: detectCornerIndices(placedPoly, 148),
       centroidMm,
       widthMm: item.w,
       heightMm: item.h,
@@ -1111,17 +1349,19 @@ export function buildDigitizedGradingResult(
         `${prep.raw.id}-sew`,
         "sew",
         sewVerts,
-        cfg.smoothCurves
+        cfg.smoothCurves,
+        prep.baseCornerIndices
       );
       const cutPath = closedPolygonToVectorPath(
         `${prep.raw.id}-cut`,
         "cut",
         cutVerts,
-        cfg.smoothCurves
+        cfg.smoothCurves,
+        prep.baseCornerIndices
       );
 
       const bbox = computePathsBoundingBox([cutPath]);
-      const corners = detectCornerIndices(sewVerts, 136);
+      const corners = prep.baseCornerIndices;
       const keyPtsIdx =
         corners.length >= 2
           ? corners.slice(0, 4)

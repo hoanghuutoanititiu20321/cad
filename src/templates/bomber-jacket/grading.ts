@@ -55,41 +55,37 @@ export function generateBomberJacketGrading(
   const chestStep = overrides?.waistStepCm ?? BOMBER_89865_GRADE_RULES.chestStepCm;
   const lengthStep =
     overrides?.skirtLengthStepCm ?? BOMBER_89865_GRADE_RULES.lengthStepCm;
+  const shoulderStep =
+    overrides?.shoulderStepCm ?? BOMBER_89865_GRADE_RULES.shoulderStepCm;
+  const armholeStep =
+    overrides?.armholeHalfStepCm ?? BOMBER_89865_GRADE_RULES.armholeHalfStepCm;
+  const sleeveStep =
+    overrides?.sleeveLengthStepCm ?? BOMBER_89865_GRADE_RULES.sleeveLengthStepCm;
+  const sleeveOpenStep =
+    overrides?.sleeveOpeningStepCm ??
+    BOMBER_89865_GRADE_RULES.sleeveOpeningHalfStepCm;
+  const neckStep =
+    overrides?.neckWidthStepCm ?? BOMBER_89865_GRADE_RULES.neckWidthStepCm;
+  const ribHemStep = roundCm(chestStep * 0.5, 2);
 
   // Pre-compute XL extents so all S-M-L-XL pieces share identical layout anchors without colliding
   const xlDelta = SIZE_INDEX.XL - baseIdx;
   const xlParams: ParamValues = {
     ...rawBaseParams,
     chest: roundCm(base.chest + xlDelta * chestStep, 2),
-    ribHemHalf: roundCm(
-      base.ribHemHalf + xlDelta * BOMBER_89865_GRADE_RULES.ribHemHalfStepCm,
-      2
-    ),
-    shoulder: roundCm(
-      base.shoulder + xlDelta * BOMBER_89865_GRADE_RULES.shoulderStepCm,
-      2
-    ),
-    armholeHalf: roundCm(
-      base.armholeHalf + xlDelta * BOMBER_89865_GRADE_RULES.armholeHalfStepCm,
-      2
-    ),
+    ribHemHalf: roundCm(base.ribHemHalf + xlDelta * ribHemStep, 2),
+    shoulder: roundCm(base.shoulder + xlDelta * shoulderStep, 2),
+    armholeHalf: roundCm(base.armholeHalf + xlDelta * armholeStep, 2),
     frontLength: roundCm(base.frontLength + xlDelta * lengthStep, 2),
-    neckWidth: roundCm(
-      base.neckWidth + xlDelta * BOMBER_89865_GRADE_RULES.neckWidthStepCm,
-      2
-    ),
+    neckWidth: roundCm(base.neckWidth + xlDelta * neckStep, 2),
     frontNeckDrop: roundCm(
       base.frontNeckDrop +
         xlDelta * BOMBER_89865_GRADE_RULES.frontNeckDropStepCm,
       2
     ),
-    sleeveLength: roundCm(
-      base.sleeveLength + xlDelta * BOMBER_89865_GRADE_RULES.sleeveLengthStepCm,
-      2
-    ),
+    sleeveLength: roundCm(base.sleeveLength + xlDelta * sleeveStep, 2),
     sleeveOpeningHalf: roundCm(
-      base.sleeveOpeningHalf +
-        xlDelta * BOMBER_89865_GRADE_RULES.sleeveOpeningHalfStepCm,
+      base.sleeveOpeningHalf + xlDelta * sleeveOpenStep,
       2
     ),
   };
@@ -147,18 +143,15 @@ export function generateBomberJacketGrading(
     const step = SIZE_INDEX[def.code] - baseIdx;
     const sizeChest = roundCm(Math.max(70, base.chest + step * chestStep), 2);
     const sizeRibHemHalf = roundCm(
-      Math.max(24, base.ribHemHalf + step * BOMBER_89865_GRADE_RULES.ribHemHalfStepCm),
+      Math.max(24, base.ribHemHalf + step * ribHemStep),
       2
     );
     const sizeShoulder = roundCm(
-      Math.max(28, base.shoulder + step * BOMBER_89865_GRADE_RULES.shoulderStepCm),
+      Math.max(28, base.shoulder + step * shoulderStep),
       2
     );
     const sizeArmholeHalf = roundCm(
-      Math.max(
-        16,
-        base.armholeHalf + step * BOMBER_89865_GRADE_RULES.armholeHalfStepCm
-      ),
+      Math.max(16, base.armholeHalf + step * armholeStep),
       2
     );
     const sizeFrontLength = roundCm(
@@ -166,10 +159,7 @@ export function generateBomberJacketGrading(
       2
     );
     const sizeNeckWidth = roundCm(
-      Math.max(
-        12,
-        base.neckWidth + step * BOMBER_89865_GRADE_RULES.neckWidthStepCm
-      ),
+      Math.max(12, base.neckWidth + step * neckStep),
       2
     );
     const sizeFrontNeckDrop = roundCm(
@@ -181,18 +171,11 @@ export function generateBomberJacketGrading(
       2
     );
     const sizeSleeveLength = roundCm(
-      Math.max(
-        36,
-        base.sleeveLength + step * BOMBER_89865_GRADE_RULES.sleeveLengthStepCm
-      ),
+      Math.max(36, base.sleeveLength + step * sleeveStep),
       2
     );
     const sizeSleeveOpeningHalf = roundCm(
-      Math.max(
-        9.5,
-        base.sleeveOpeningHalf +
-          step * BOMBER_89865_GRADE_RULES.sleeveOpeningHalfStepCm
-      ),
+      Math.max(9.5, base.sleeveOpeningHalf + step * sleeveOpenStep),
       2
     );
 

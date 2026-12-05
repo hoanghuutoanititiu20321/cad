@@ -293,14 +293,28 @@ export interface NestedGradingResult {
 /* ==================== Template Plugin Interface ==================== */
 
 export interface GradingOverrides {
-  /** Step increment per size for waist circumference (cm, default 4.0) */
+  /** Step increment per size for waist / chest circumference (cm) */
   waistStepCm?: number;
-  /** Step increment per size for skirt length (cm, default 1.0) */
+  /** Step increment per size for skirt length / inseam / top length (cm) */
   skirtLengthStepCm?: number;
   /** Extra radial grade adjustment at Position [1] (Center Waist CF, mm per size step, default 0) */
   pos1WaistMidOffsetMm?: number;
   /** Extra radial grade adjustment at Position [2] (Center Hem CF, mm per size step, default 0) */
   pos2HemMidOffsetMm?: number;
+  /** Trouser / lounge pants per-position grade steps (cm/size) */
+  hipStepCm?: number;
+  thighStepCm?: number;
+  kneeStepCm?: number;
+  hemOpeningStepCm?: number;
+  frontRiseStepCm?: number;
+  backRiseStepCm?: number;
+  pantLengthStepCm?: number;
+  /** Upper-body / jacket / polo / top per-position grade steps (cm/size) */
+  shoulderStepCm?: number;
+  armholeHalfStepCm?: number;
+  sleeveLengthStepCm?: number;
+  sleeveOpeningStepCm?: number;
+  neckWidthStepCm?: number;
   /** Auto-smooth curved seam transitions (C1/C2 fairing, default true) */
   autoSmooth?: boolean;
 }

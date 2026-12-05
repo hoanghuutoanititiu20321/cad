@@ -1,17 +1,20 @@
 "use client";
 
-import React, { useMemo, useRef, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import {
   ArrowLeft,
   Box,
   Columns2,
   Download,
-  DraftingCompass,
+  GripVertical,
+  Layers,
   LayoutGrid,
+  PanelLeftOpen,
   PenTool,
   ScanLine,
   Scissors,
+  SlidersHorizontal,
   X,
 } from "lucide-react";
 import type {
@@ -26,7 +29,6 @@ import {
   TEMPLATE_CATALOG,
 } from "@/templates/registry";
 import { Logo } from "@/components/brand/Logo";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
   Select,
@@ -135,7 +137,28 @@ export function CadStudio({
   const [digitizedPattern, setDigitizedPattern] =
     useState<DigitizedPatternPayload | null>(null);
   const [viewMode, setViewMode] = useState<StudioViewMode>("2d");
+  // Compact workspace layout: Left Parameters collapsible + horizontally resizable; Right Inspector hidden into slide-over drawer
+  const [paramsOpen, setParamsOpen] = useState(false);
+  const [paramsWidth, setParamsWidth] = useState(295);
+  const [isResizingParams, setIsResizingParams] = useState(false);
+  const [inspectorOpen, setInspectorOpen] = useState(false);
   const canvasRef = useRef<CadCanvasHandle>(null);
+
+  // Horizontal drag-resize listener for Left Parameter Panel (240px .. 460px)
+  useEffect(() => {
+    if (!isResizingParams) return;
+    const onMove = (e: PointerEvent) => {
+      const next = Math.max(240, Math.min(460, Math.round(e.clientX)));
+      setParamsWidth(next);
+    };
+    const onUp = () => setIsResizingParams(false);
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+    return () => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+    };
+  }, [isResizingParams]);
 
   // Realtime parametric geometry & nested grading computation (0.01 mm precision)
   const parametricGrading = useMemo(
@@ -218,34 +241,31 @@ export function CadStudio({
 
   return (
     <div className="flex h-screen w-screen flex-col overflow-hidden bg-white text-[#0F172A]">
-      {/* Studio Top Bar */}
-      <header className="flex h-13 shrink-0 items-center justify-between gap-4 border-b border-[#E2E8F0] bg-white px-4">
-        <div className="flex items-center gap-3 min-w-0">
+      {/* Studio Top Bar (1 — Clean single-row header, no wrap on 1280px–1366px) */}
+      <header className="flex h-12 shrink-0 items-center justify-between gap-2 border-b border-[#E2E8F0] bg-white px-3">
+        <div className="flex items-center gap-2 min-w-0">
           <Link
             href="/"
-            className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium text-slate-500 transition-colors hover:bg-slate-100 hover:text-[#0F172A]"
+            className="inline-flex items-center gap-1 rounded-md px-1.5 py-1 text-xs font-medium text-slate-500 transition-colors hover:bg-slate-100 hover:text-[#0F172A] shrink-0"
             title="Quay lại Trang chủ"
           >
             <ArrowLeft className="size-3.5" />
-            <span className="hidden sm:inline">Trang chủ</span>
+            <span className="hidden xl:inline">Trang chủ</span>
           </Link>
 
-          <div className="h-5 w-px bg-[#E2E8F0]" />
+          <div className="h-4 w-px bg-[#E2E8F0] shrink-0" />
 
           <Logo compact href="/" />
 
-          <div className="hidden md:block h-5 w-px bg-[#E2E8F0]" />
+          <div className="hidden md:block h-4 w-px bg-[#E2E8F0] shrink-0" />
 
           {/* Plugin Template Selector */}
-          <div className="hidden md:flex items-center gap-2">
-            <span className="text-[11px] font-medium text-slate-400">
-              Mẫu rập (Template):
-            </span>
+          <div className="hidden md:flex items-center gap-1.5 min-w-0">
             <Select
               value={templateId}
               onValueChange={handleTemplateSwitch}
             >
-              <SelectTrigger className="h-8 w-72 border-[#E2E8F0] bg-slate-50/70 text-xs font-semibold">
+              <SelectTrigger className="h-8 w-52 lg:w-60 border-[#E2E8F0] bg-slate-50/70 text-xs font-semibold">
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
@@ -269,94 +289,122 @@ export function CadStudio({
                 ))}
               </SelectContent>
             </Select>
+
+            <Link
+              href="/templates"
+              className="inline-flex h-8 items-center gap-1 rounded-md border border-[#E2E8F0] bg-white px-2 text-xs font-medium text-slate-600 transition-colors hover:bg-slate-50 hover:text-[#4F46E5] shrink-0 whitespace-nowrap"
+              title="Thư viện mẫu rập"
+            >
+              <LayoutGrid className="size-3.5" />
+              <span className="hidden 2xl:inline">Thư viện mẫu</span>
+            </Link>
           </div>
         </div>
 
-        {/* Center / Right Quick View Mode Switcher (2D | 2D+3D | 3D) & Export */}
-        <div className="flex items-center gap-2.5">
+        {/* Right Controls: Panel Toggles + 2D/3D Switcher + Primary Actions (single non-duplicated set) */}
+        <div className="flex items-center gap-1.5 shrink-0">
+          {/* Toggle Left Parameters Drawer (2) */}
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => setParamsOpen((v) => !v)}
+            className={cn(
+              "h-8 gap-1.5 px-2.5 text-xs font-semibold whitespace-nowrap",
+              paramsOpen
+                ? "border-indigo-300 bg-indigo-50 text-[#4F46E5]"
+                : "border-[#E2E8F0] bg-white text-slate-700 hover:bg-slate-50"
+            )}
+            title="Ẩn/hiện bảng thông số thiết kế (kéo mép phải để chỉnh độ rộng)"
+          >
+            <SlidersHorizontal className="size-3.5" />
+            <span>Thông số</span>
+          </Button>
+
           {/* 2D / Split / 3D Simulation Switcher */}
           <div className="flex items-center rounded-lg border border-[#E2E8F0] bg-slate-100/90 p-0.5">
             <button
               type="button"
               onClick={() => setViewMode("2d")}
               className={cn(
-                "inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-semibold transition-all cursor-pointer",
+                "inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-semibold transition-all cursor-pointer whitespace-nowrap",
                 viewMode === "2d"
                   ? "bg-white text-[#4F46E5] shadow-2xs"
                   : "text-slate-600 hover:text-[#0F172A]"
               )}
             >
               <PenTool className="size-3.5" />
-              <span>Rập 2D</span>
+              <span>2D</span>
             </button>
             <button
               type="button"
               onClick={() => setViewMode("split")}
               className={cn(
-                "hidden sm:inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-semibold transition-all cursor-pointer",
+                "hidden sm:inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-semibold transition-all cursor-pointer whitespace-nowrap",
                 viewMode === "split"
                   ? "bg-white text-[#4F46E5] shadow-2xs"
                   : "text-slate-600 hover:text-[#0F172A]"
               )}
             >
               <Columns2 className="size-3.5" />
-              <span>2D + 3D</span>
+              <span>2D+3D</span>
             </button>
             <button
               type="button"
               onClick={() => setViewMode("3d")}
               className={cn(
-                "inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-semibold transition-all cursor-pointer",
+                "inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-semibold transition-all cursor-pointer whitespace-nowrap",
                 viewMode === "3d"
                   ? "bg-[#4F46E5] text-white shadow-2xs"
                   : "text-slate-600 hover:text-[#0F172A]"
               )}
             >
               <Box className="size-3.5" />
-              <span>Xem mẫu 3D</span>
+              <span>3D</span>
             </button>
           </div>
 
-          <div className="hidden xl:flex items-center gap-2 text-xs text-slate-500">
-            <Badge variant="outline" className="gap-1 font-mono text-[10px]">
-              <DraftingCompass className="size-3 text-[#4F46E5]" />
-              0.01 mm
-            </Badge>
-          </div>
-
-          <Link
-            href="/templates"
-            className="hidden sm:inline-flex items-center gap-1.5 rounded-md border border-[#E2E8F0] bg-white px-2.5 py-1.5 text-xs font-medium text-slate-600 transition-colors hover:bg-slate-50 hover:text-[#4F46E5]"
+          {/* On-demand Grading & Pieces Drawer Trigger (3 — hidden from fixed layout) */}
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => setInspectorOpen((v) => !v)}
+            className={cn(
+              "h-8 gap-1.5 px-2.5 text-xs font-semibold whitespace-nowrap",
+              inspectorOpen
+                ? "border-indigo-300 bg-indigo-50 text-[#4F46E5]"
+                : "border-[#E2E8F0] bg-white text-slate-700 hover:bg-slate-50"
+            )}
+            title="Mở bảng bước nhảy size & chi tiết mảnh rập"
           >
-            <LayoutGrid className="size-3.5" />
-            Thư viện mẫu
-          </Link>
+            <Layers className="size-3.5" />
+            <span className="hidden lg:inline">Nhảy size &amp; Mảnh</span>
+            <span className="lg:hidden">Size</span>
+          </Button>
 
           <Button
             variant="outline"
             size="sm"
             onClick={() => setDigitizerModalOpen(true)}
-            className="h-8 gap-1.5 border-indigo-300 bg-indigo-50/80 text-[#4F46E5] hover:bg-indigo-100/80 font-semibold"
+            className="h-8 gap-1.5 px-2.5 border-indigo-300 bg-indigo-50/80 text-[#4F46E5] hover:bg-indigo-100/80 text-xs font-semibold whitespace-nowrap"
           >
             <ScanLine className="size-3.5" />
-            <span>Phóng rập từ ảnh</span>
+            <span>Phóng ảnh</span>
           </Button>
 
           <Button
             variant="outline"
             size="sm"
             onClick={() => setMarkerModalOpen(true)}
-            className="h-8 gap-1.5 border-emerald-300 bg-emerald-50/70 text-emerald-800 hover:bg-emerald-100/80 font-semibold"
+            className="h-8 gap-1.5 px-2.5 border-emerald-300 bg-emerald-50/70 text-emerald-800 hover:bg-emerald-100/80 text-xs font-semibold whitespace-nowrap"
           >
             <Scissors className="size-3.5" />
             <span>Giác sơ đồ</span>
           </Button>
 
-
           <Button
             size="sm"
             onClick={() => setExportModalOpen(true)}
-            className="h-8 gap-1.5"
+            className="h-8 gap-1.5 px-3 text-xs whitespace-nowrap"
           >
             <Download className="size-3.5" />
             <span>Export</span>
@@ -364,27 +412,71 @@ export function CadStudio({
         </div>
       </header>
 
-      {/* 3-Column Parametric CAD Workspace */}
-      <div className="flex flex-1 min-h-0 overflow-hidden">
-        {/* Left Column: Parameters & Realtime Math */}
-        <div className="w-[310px] xl:w-[335px] shrink-0 border-r border-[#E2E8F0] min-h-0 overflow-hidden">
-          <ParameterPanel
-            templateId={template.id}
-            schema={template.schema}
-            values={params}
-            baseSize={baseSize}
-            userEnv={userEnv}
-            formulas={baseEntry.geometry.formulas}
-            warnings={baseEntry.geometry.warnings}
-            onChange={handleParamChange}
-            onApplyPreset={handleBulkParams}
-            onBaseSizeChange={setBaseSize}
-            onUserEnvChange={setUserEnv}
-            onReset={handleReset}
-          />
-        </div>
+      {/* Maximized Pattern CAD Workspace */}
+      <div className="relative flex flex-1 min-h-0 overflow-hidden">
+        {/* Left Column (2): Collapsible & Horizontally Resizable Parameter Panel */}
+        {paramsOpen ? (
+          <div
+            className="relative flex shrink-0 border-r border-[#E2E8F0] min-h-0 overflow-hidden bg-white"
+            style={{ width: paramsWidth }}
+          >
+            <div className="flex-1 min-w-0 min-h-0 overflow-hidden">
+              <ParameterPanel
+                templateId={template.id}
+                schema={template.schema}
+                values={params}
+                baseSize={baseSize}
+                userEnv={userEnv}
+                formulas={baseEntry.geometry.formulas}
+                warnings={baseEntry.geometry.warnings}
+                onChange={handleParamChange}
+                onApplyPreset={handleBulkParams}
+                onBaseSizeChange={setBaseSize}
+                onUserEnvChange={setUserEnv}
+                onReset={handleReset}
+                onCollapse={() => setParamsOpen(false)}
+              />
+            </div>
+            {/* Draggable Horizontal Resize Handle */}
+            <div
+              role="separator"
+              aria-orientation="vertical"
+              aria-label="Kéo ngang để thay đổi độ rộng bảng thông số"
+              onPointerDown={(e) => {
+                e.preventDefault();
+                setIsResizingParams(true);
+              }}
+              onDoubleClick={() => setParamsWidth(295)}
+              title="Kéo ngang để chỉnh độ rộng (nhấp đúp để về mặc định)"
+              className={cn(
+                "group absolute top-0 right-0 bottom-0 z-20 flex w-2 cursor-col-resize items-center justify-center transition-colors hover:bg-indigo-500/20",
+                isResizingParams && "bg-indigo-500/30"
+              )}
+            >
+              <GripVertical className="size-3 text-slate-300 group-hover:text-[#4F46E5]" />
+            </div>
+          </div>
+        ) : (
+          /* Ultra-slim Left Edge Expand Tab (keeps 98%+ width free for pattern canvas) */
+          <div className="flex w-7 shrink-0 flex-col items-center border-r border-[#E2E8F0] bg-slate-50/90 py-2">
+            <button
+              type="button"
+              onClick={() => setParamsOpen(true)}
+              className="flex flex-col items-center gap-1.5 rounded-md px-1 py-2 text-slate-600 transition-colors hover:bg-indigo-50 hover:text-[#4F46E5] cursor-pointer"
+              title="Mở bảng thông số thiết kế"
+            >
+              <PanelLeftOpen className="size-3.5 text-[#4F46E5]" />
+              <span
+                className="text-[10px] font-semibold tracking-wide"
+                style={{ writingMode: "vertical-rl" }}
+              >
+                Thông số
+              </span>
+            </button>
+          </div>
+        )}
 
-        {/* Center Column: Interactive 2D Drafting Canvas & Realtime 3D Garment Simulation */}
+        {/* Center Full-Width Interactive 2D Drafting Canvas & Realtime 3D Garment Simulation */}
         <main className="flex flex-1 flex-col min-w-0 min-h-0 overflow-hidden">
           {digitizedPattern && (
             <div className="flex flex-wrap items-center justify-between gap-2 border-b border-indigo-200 bg-indigo-50/90 px-3.5 py-1.5 text-xs text-indigo-950">
@@ -472,21 +564,28 @@ export function CadStudio({
           </div>
         </main>
 
-        {/* Right Column: Pieces, Grading Coordinate Table & DXF Export */}
-        <div className="w-[330px] xl:w-[365px] shrink-0 border-l border-[#E2E8F0] min-h-0 overflow-hidden">
-          <InspectorPanel
-            templateId={template.id}
-            grading={grading}
-            gradingOverrides={gradingOverrides}
-            visibleSizes={visibleSizes}
-            selectedPieceId={selectedPieceId}
-            onGradingOverridesChange={setGradingOverrides}
-            onFocusPiece={handleFocusPiece}
-            onOpenMarkerModal={() => setMarkerModalOpen(true)}
-            onOpenExportModal={() => setExportModalOpen(true)}
-            onOpenWorkOrderModal={() => setWorkOrderModalOpen(true)}
-          />
-        </div>
+        {/* On-Demand Right Slide-Over Drawer (3 — Hidden from fixed layout to maximize pattern area) */}
+        {inspectorOpen && (
+          <>
+            <div
+              className="absolute inset-0 z-30 bg-slate-900/15 transition-opacity"
+              onClick={() => setInspectorOpen(false)}
+              aria-hidden="true"
+            />
+            <div className="absolute top-0 right-0 bottom-0 z-40 w-[370px] max-w-[92vw] border-l border-[#E2E8F0] bg-white shadow-2xl overflow-hidden">
+              <InspectorPanel
+                templateId={template.id}
+                grading={grading}
+                gradingOverrides={gradingOverrides}
+                selectedPieceId={selectedPieceId}
+                onGradingOverridesChange={setGradingOverrides}
+                onFocusPiece={handleFocusPiece}
+                onOpenWorkOrderModal={() => setWorkOrderModalOpen(true)}
+                onClose={() => setInspectorOpen(false)}
+              />
+            </div>
+          </>
+        )}
       </div>
 
       {/* 2D Pattern Image Digitizer & 1:1 Scaler ("Phóng rập từ hình ảnh") */}

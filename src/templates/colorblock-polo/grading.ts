@@ -54,6 +54,17 @@ export function generateColorblockPoloGrading(
   const chestStep = overrides?.waistStepCm ?? HAZE026_GRADE_RULES.chestStepCm;
   const lengthStep =
     overrides?.skirtLengthStepCm ?? HAZE026_GRADE_RULES.cbLengthStepCm;
+  const shoulderStep =
+    overrides?.shoulderStepCm ?? HAZE026_GRADE_RULES.shoulderStepCm;
+  const armholeStep =
+    overrides?.armholeHalfStepCm ?? HAZE026_GRADE_RULES.armholeHalfStepCm;
+  const neckStep =
+    overrides?.neckWidthStepCm ?? HAZE026_GRADE_RULES.neckWidthStepCm;
+  const sleeveStep =
+    overrides?.sleeveLengthStepCm ?? HAZE026_GRADE_RULES.sleeveLengthStepCm;
+  const sleeveOpenStep =
+    overrides?.sleeveOpeningStepCm ??
+    HAZE026_GRADE_RULES.sleeveOpeningHalfStepCm;
 
   // Pre-compute XL bounding layout so all S-M-L-XL columns align concentrically without overlap
   const xlDelta = SIZE_INDEX.XL - baseIdx;
@@ -61,29 +72,16 @@ export function generateColorblockPoloGrading(
     ...rawBaseParams,
     chest: roundCm(base.chest + xlDelta * chestStep, 2),
     cbLength: roundCm(base.cbLength + xlDelta * lengthStep, 2),
-    shoulder: roundCm(
-      base.shoulder + xlDelta * HAZE026_GRADE_RULES.shoulderStepCm,
-      2
-    ),
-    armholeHalf: roundCm(
-      base.armholeHalf + xlDelta * HAZE026_GRADE_RULES.armholeHalfStepCm,
-      2
-    ),
-    neckWidth: roundCm(
-      base.neckWidth + xlDelta * HAZE026_GRADE_RULES.neckWidthStepCm,
-      2
-    ),
+    shoulder: roundCm(base.shoulder + xlDelta * shoulderStep, 2),
+    armholeHalf: roundCm(base.armholeHalf + xlDelta * armholeStep, 2),
+    neckWidth: roundCm(base.neckWidth + xlDelta * neckStep, 2),
     frontNeckDrop: roundCm(
       base.frontNeckDrop + xlDelta * HAZE026_GRADE_RULES.frontNeckDropStepCm,
       2
     ),
-    sleeveLength: roundCm(
-      base.sleeveLength + xlDelta * HAZE026_GRADE_RULES.sleeveLengthStepCm,
-      2
-    ),
+    sleeveLength: roundCm(base.sleeveLength + xlDelta * sleeveStep, 2),
     sleeveOpeningHalf: roundCm(
-      base.sleeveOpeningHalf +
-        xlDelta * HAZE026_GRADE_RULES.sleeveOpeningHalfStepCm,
+      base.sleeveOpeningHalf + xlDelta * sleeveOpenStep,
       2
     ),
   };
@@ -124,18 +122,15 @@ export function generateColorblockPoloGrading(
       2
     );
     const sizeShoulder = roundCm(
-      Math.max(28, base.shoulder + step * HAZE026_GRADE_RULES.shoulderStepCm),
+      Math.max(28, base.shoulder + step * shoulderStep),
       2
     );
     const sizeArmholeHalf = roundCm(
-      Math.max(
-        16,
-        base.armholeHalf + step * HAZE026_GRADE_RULES.armholeHalfStepCm
-      ),
+      Math.max(16, base.armholeHalf + step * armholeStep),
       2
     );
     const sizeNeckWidth = roundCm(
-      Math.max(14, base.neckWidth + step * HAZE026_GRADE_RULES.neckWidthStepCm),
+      Math.max(14, base.neckWidth + step * neckStep),
       2
     );
     const sizeFrontNeckDrop = roundCm(
@@ -146,18 +141,11 @@ export function generateColorblockPoloGrading(
       2
     );
     const sizeSleeveLength = roundCm(
-      Math.max(
-        14,
-        base.sleeveLength + step * HAZE026_GRADE_RULES.sleeveLengthStepCm
-      ),
+      Math.max(14, base.sleeveLength + step * sleeveStep),
       2
     );
     const sizeSleeveOpeningHalf = roundCm(
-      Math.max(
-        11,
-        base.sleeveOpeningHalf +
-          step * HAZE026_GRADE_RULES.sleeveOpeningHalfStepCm
-      ),
+      Math.max(11, base.sleeveOpeningHalf + step * sleeveOpenStep),
       2
     );
 

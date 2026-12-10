@@ -300,14 +300,14 @@ export function InspectorPanel({
               <div className="flex items-center justify-between">
                 <h3 className="text-[11px] font-semibold text-[#0F172A]">
                   {isJean
-                    ? "Bảng thông số nhảy size Quần Jean S – XL"
+                    ? `Bảng thông số nhảy size Quần Jean (${grading.sizes[0]} – ${grading.sizes[grading.sizes.length - 1]})`
                     : isBomber
-                      ? "Bảng thông số nhảy size Bomber S – XL"
+                      ? `Bảng thông số nhảy size Bomber (${grading.sizes[0]} – ${grading.sizes[grading.sizes.length - 1]})`
                       : isPolo
-                        ? "Bảng thông số nhảy size Polo S – XL"
+                        ? `Bảng thông số nhảy size Polo (${grading.sizes[0]} – ${grading.sizes[grading.sizes.length - 1]})`
                         : isKnitSet
-                          ? "Bảng thông số nhảy size Đồ bộ E312"
-                          : "Bảng thông số nhảy size S – XL"}
+                          ? `Bảng thông số nhảy size Đồ bộ E312 (${grading.sizes[0]} – ${grading.sizes[grading.sizes.length - 1]})`
+                          : `Bảng thông số nhảy size (${grading.sizes[0]} – ${grading.sizes[grading.sizes.length - 1]})`}
                 </h3>
                 <span className="font-mono text-[10px] text-slate-400">
                   cm

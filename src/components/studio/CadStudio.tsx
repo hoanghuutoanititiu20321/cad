@@ -2,9 +2,11 @@
 
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import {
   ArrowLeft,
   Box,
+  ClipboardCheck,
   Columns2,
   Download,
   GripVertical,
@@ -17,6 +19,8 @@ import {
   SlidersHorizontal,
   X,
 } from "lucide-react";
+import { saveMarkerSession } from "@/lib/cad/markerSession";
+import { buildCustomSizeGrading } from "@/lib/cad/sizeSystems";
 import type {
   GradingOverrides,
   ParamValue,
@@ -49,8 +53,8 @@ import {
   type DigitizedPatternPayload,
 } from "./ImageDigitizerModal";
 import { InspectorPanel } from "./InspectorPanel";
-import { MarkerModal } from "./MarkerModal";
 import { ParameterPanel } from "./ParameterPanel";
+import { SpecAuditModal } from "./SpecAuditModal";
 import { WorkOrderModal } from "./WorkOrderModal";
 import { cn } from "@/lib/utils";
 
@@ -98,12 +102,14 @@ export function CadStudio({
 }: {
   initialTemplateId?: string;
 }) {
+  const router = useRouter();
   const [templateId, setTemplateId] = useState(initialTemplateId);
   const template = useMemo(() => getTemplateById(templateId), [templateId]);
 
   const [params, setParams] = useState<ParamValues>(() =>
     getTemplateById(initialTemplateId).getDefaultParams()
   );
+  const [sizeList, setSizeList] = useState<SizeCode[]>(["S", "M", "L", "XL"]);
   const [baseSize, setBaseSize] = useState<SizeCode>("M");
   const [userEnv, setUserEnv] = useState<UserEnvSettings>({
     unitSystem: "metric",
@@ -131,7 +137,7 @@ export function CadStudio({
   ]);
   const [selectedPieceId, setSelectedPieceId] = useState<string | null>(null);
   const [exportModalOpen, setExportModalOpen] = useState(false);
-  const [markerModalOpen, setMarkerModalOpen] = useState(false);
+  const [specAuditModalOpen, setSpecAuditModalOpen] = useState(false);
   const [workOrderModalOpen, setWorkOrderModalOpen] = useState(false);
   const [digitizerModalOpen, setDigitizerModalOpen] = useState(false);
   const [digitizedPattern, setDigitizedPattern] =
@@ -160,14 +166,67 @@ export function CadStudio({
     };
   }, [isResizingParams]);
 
-  // Realtime parametric geometry & nested grading computation (0.01 mm precision)
+  // Standard 4-size parametric grading (used as mathematical basis for custom alpha/numeric size expansion & 3D)
+  const stdBaseSize: SizeCode = ["S", "M", "L", "XL"].includes(baseSize)
+    ? baseSize
+    : "M";
   const parametricGrading = useMemo(
-    () => template.generateGrading(params, baseSize, gradingOverrides),
-    [template, params, baseSize, gradingOverrides]
+    () => template.generateGrading(params, stdBaseSize, gradingOverrides),
+    [template, params, stdBaseSize, gradingOverrides]
   );
 
-  // Active grading: either digitized 2D image pattern (1:1) OR parametric template
-  const grading = digitizedPattern ? digitizedPattern.grading : parametricGrading;
+  // Active grading expanded to any user-chosen size list (`S–XL`, `2XS–6XL`, `25–38`, `0/23–11/29`, `1–18`, custom!)
+  const grading = useMemo(() => {
+    const raw = digitizedPattern ? digitizedPattern.grading : parametricGrading;
+    return buildCustomSizeGrading(raw, sizeList, baseSize, {
+      template: digitizedPattern ? undefined : template,
+      overrides: gradingOverrides,
+    });
+  }, [
+    baseSize,
+    digitizedPattern,
+    gradingOverrides,
+    parametricGrading,
+    sizeList,
+    template,
+  ]);
+
+  const handleSizeListChange = (nextSizes: SizeCode[], nextBase?: SizeCode) => {
+    if (nextSizes.length === 0) return;
+    const resolvedBase =
+      nextBase && nextSizes.includes(nextBase)
+        ? nextBase
+        : nextSizes.includes(baseSize)
+          ? baseSize
+          : nextSizes[Math.floor(nextSizes.length / 2)];
+    setSizeList(nextSizes);
+    setBaseSize(resolvedBase);
+    // Keep canvas clean when selecting wide ranges (>6 sizes): show 4 representative sizes centered around base
+    if (nextSizes.length > 6) {
+      const bIdx = nextSizes.indexOf(resolvedBase);
+      const start = Math.max(0, Math.min(nextSizes.length - 5, bIdx - 2));
+      setVisibleSizes(nextSizes.slice(start, start + 5));
+    } else {
+      setVisibleSizes([...nextSizes]);
+    }
+  };
+
+  const handleOpenMarkerPage = () => {
+    saveMarkerSession({
+      templateId: template.id,
+      templateName: digitizedPattern
+        ? `${digitizedPattern.styleName} (${digitizedPattern.styleCode})`
+        : `${template.name} (${template.englishName})`,
+      styleCode: digitizedPattern ? digitizedPattern.styleCode : template.id,
+      params,
+      baseSize,
+      sizeList,
+      gradingOverrides,
+      userEnv,
+      digitizedGrading: digitizedPattern ? digitizedPattern.grading : null,
+    });
+    router.push(`/marker?template=${encodeURIComponent(template.id)}`);
+  };
 
   const baseEntry = useMemo(
     () =>
@@ -196,9 +255,12 @@ export function CadStudio({
     setDigitizedPattern(null);
     setTemplateId(nextId);
     setParams(found.template.getDefaultParams());
+    setSizeList(["S", "M", "L", "XL"]);
     setBaseSize("M");
+    setVisibleSizes(["S", "M", "L", "XL"]);
     setGradingOverrides(getDefaultGradingOverrides(nextId));
     setSelectedPieceId(null);
+    canvasRef.current?.resetPieceOffsets();
     requestAnimationFrame(() => canvasRef.current?.fitAll());
   };
 
@@ -206,14 +268,18 @@ export function CadStudio({
     setDigitizedPattern(payload);
     setSelectedPieceId(null);
     setViewMode("2d");
+    canvasRef.current?.resetPieceOffsets();
     requestAnimationFrame(() => canvasRef.current?.fitAll());
   };
 
   const handleReset = () => {
     setParams(template.getDefaultParams());
+    setSizeList(["S", "M", "L", "XL"]);
     setBaseSize("M");
+    setVisibleSizes(["S", "M", "L", "XL"]);
     setGradingOverrides(getDefaultGradingOverrides(templateId));
     setSelectedPieceId(null);
+    canvasRef.current?.resetPieceOffsets();
     requestAnimationFrame(() => canvasRef.current?.fitAll());
   };
 
@@ -385,7 +451,7 @@ export function CadStudio({
             variant="outline"
             size="sm"
             onClick={() => setDigitizerModalOpen(true)}
-            className="h-8 gap-1.5 px-2.5 border-indigo-300 bg-indigo-50/80 text-[#4F46E5] hover:bg-indigo-100/80 text-xs font-semibold whitespace-nowrap"
+            className="h-8 gap-1 px-2 border-indigo-300 bg-indigo-50/80 text-[#4F46E5] hover:bg-indigo-100/80 text-xs font-semibold whitespace-nowrap"
           >
             <ScanLine className="size-3.5" />
             <span>Phóng ảnh</span>
@@ -394,8 +460,20 @@ export function CadStudio({
           <Button
             variant="outline"
             size="sm"
-            onClick={() => setMarkerModalOpen(true)}
-            className="h-8 gap-1.5 px-2.5 border-emerald-300 bg-emerald-50/70 text-emerald-800 hover:bg-emerald-100/80 text-xs font-semibold whitespace-nowrap"
+            onClick={() => setSpecAuditModalOpen(true)}
+            className="h-8 gap-1 px-2 border-amber-300 bg-amber-50/80 text-amber-900 hover:bg-amber-100/80 text-xs font-semibold whitespace-nowrap"
+            title="Kiểm tra khớp thông số giữa rập & tài liệu kỹ thuật khách hàng"
+          >
+            <ClipboardCheck className="size-3.5" />
+            <span>Kiểm rập</span>
+          </Button>
+
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={handleOpenMarkerPage}
+            className="h-8 gap-1 px-2 border-emerald-300 bg-emerald-50/70 text-emerald-800 hover:bg-emerald-100/80 text-xs font-semibold whitespace-nowrap"
+            title="Mở trang Giác sơ đồ toàn màn hình (/marker)"
           >
             <Scissors className="size-3.5" />
             <span>Giác sơ đồ</span>
@@ -404,7 +482,7 @@ export function CadStudio({
           <Button
             size="sm"
             onClick={() => setExportModalOpen(true)}
-            className="h-8 gap-1.5 px-3 text-xs whitespace-nowrap"
+            className="h-8 gap-1 px-2.5 text-xs whitespace-nowrap"
           >
             <Download className="size-3.5" />
             <span>Export</span>
@@ -426,12 +504,14 @@ export function CadStudio({
                 schema={template.schema}
                 values={params}
                 baseSize={baseSize}
+                sizeList={sizeList}
                 userEnv={userEnv}
                 formulas={baseEntry.geometry.formulas}
                 warnings={baseEntry.geometry.warnings}
                 onChange={handleParamChange}
                 onApplyPreset={handleBulkParams}
                 onBaseSizeChange={setBaseSize}
+                onSizeListChange={handleSizeListChange}
                 onUserEnvChange={setUserEnv}
                 onReset={handleReset}
                 onCollapse={() => setParamsOpen(false)}
@@ -557,7 +637,7 @@ export function CadStudio({
               <GarmentViewer3D
                 templateId={template.id}
                 grading={parametricGrading}
-                activeBaseSize={baseSize}
+                activeBaseSize={stdBaseSize}
               />
             </div>
           )}
@@ -595,23 +675,24 @@ export function CadStudio({
         onApplyToStudio={handleApplyDigitizedPattern}
       />
 
-      {/* Automated True-Shape Marker Nesting & Cutting Print Modal */}
-      <MarkerModal
-        key={digitizedPattern ? digitizedPattern.styleCode : template.id}
-        open={markerModalOpen}
-        onOpenChange={setMarkerModalOpen}
-        templateId={digitizedPattern ? digitizedPattern.styleCode : template.id}
+      {/* Pattern vs Tech Pack Spec QC Audit Modal ("Kiểm tra khớp rập vs bảng thông số") */}
+      <SpecAuditModal
+        key={`${digitizedPattern ? digitizedPattern.styleCode : template.id}-${grading.sizes.join(",")}`}
+        open={specAuditModalOpen}
+        onOpenChange={setSpecAuditModalOpen}
+        templateId={template.id}
         templateName={
           digitizedPattern
             ? `${digitizedPattern.styleName} (${digitizedPattern.styleCode})`
             : `${template.name} (${template.englishName})`
         }
         grading={grading}
-        userEnv={userEnv}
+        onApplyParamAdjustments={handleBulkParams}
       />
 
       {/* Industrial Export & Tech Pack Modal */}
       <ExportModal
+        key={`export-${grading.sizes.join(",")}-${grading.baseSize}`}
         open={exportModalOpen}
         onOpenChange={setExportModalOpen}
         templateId={template.id}

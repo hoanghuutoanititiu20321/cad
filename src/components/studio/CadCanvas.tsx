@@ -17,6 +17,8 @@ import {
   Info,
   Layers,
   Maximize2,
+  Move,
+  RotateCcw,
   Ruler,
   Scissors,
   Spline,
@@ -45,7 +47,6 @@ import type {
   Point2D,
   SizeCode,
 } from "@/lib/cad/types";
-import { SIZE_DEFINITIONS } from "@/templates/circle-skirt/grading";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import {
@@ -68,6 +69,7 @@ export interface LayerVisibility {
 export interface CadCanvasHandle {
   fitAll: () => void;
   focusPiece: (pieceId: string) => void;
+  resetPieceOffsets: () => void;
 }
 
 interface CadCanvasProps {
@@ -83,7 +85,7 @@ interface CadCanvasProps {
   onSelectPiece: (pieceId: string | null) => void;
 }
 
-type ActiveTool = "pan" | "measure";
+type ActiveTool = "pan" | "move-piece" | "measure";
 
 const RULER_SIZE = 22; // px — slim precision ruler for maximum pattern space
 const MIN_SCALE = 0.08;
@@ -198,6 +200,15 @@ export const CadCanvas = forwardRef<CadCanvasHandle, CadCanvasProps>(
 
   const [tool, setTool] = useState<ActiveTool>("pan");
   const [isPanning, setIsPanning] = useState(false);
+  const [pieceOffsets, setPieceOffsets] = useState<Record<string, Point2D>>({});
+  const [draggingPieceId, setDraggingPieceId] = useState<string | null>(null);
+  const dragPieceRef = useRef<{
+    pieceId: string;
+    startClientX: number;
+    startClientY: number;
+    origX: number;
+    origY: number;
+  } | null>(null);
   const dragStartRef = useRef<{
     clientX: number;
     clientY: number;
@@ -291,13 +302,25 @@ export const CadCanvas = forwardRef<CadCanvasHandle, CadCanvasProps>(
           grading.entries.find((e) => e.isBase) ?? grading.entries[0];
         const piece = base?.geometry.pieces.find((p) => p.id === pieceId);
         if (piece) {
-          fitBoxToViewport(piece.bbox, 84);
+          const off = pieceOffsets[pieceId] ?? { x: 0, y: 0 };
+          fitBoxToViewport(
+            {
+              minX: piece.bbox.minX + off.x,
+              maxX: piece.bbox.maxX + off.x,
+              minY: piece.bbox.minY + off.y,
+              maxY: piece.bbox.maxY + off.y,
+              width: piece.bbox.width,
+              height: piece.bbox.height,
+            },
+            84
+          );
         } else {
           fitBoxToViewport(grading.combinedBbox, 64);
         }
       },
+      resetPieceOffsets: () => setPieceOffsets({}),
     }),
-    [fitBoxToViewport, grading]
+    [fitBoxToViewport, grading, pieceOffsets]
   );
 
   // Escape clears active measurement
@@ -317,7 +340,7 @@ export const CadCanvas = forwardRef<CadCanvasHandle, CadCanvasProps>(
     [grading.entries]
   );
 
-  // Snap targets for tape measure (all base piece keyPoints + arc center (0, 0))
+  // Snap targets for tape measure (all base piece keyPoints + pieceOffsets + arc center (0, 0))
   const snapTargets = useMemo<Point2D[]>(() => {
     const pts: Point2D[] = [{ x: 0, y: 0 }];
     for (const entry of grading.entries) {
@@ -329,13 +352,23 @@ export const CadCanvas = forwardRef<CadCanvasHandle, CadCanvasProps>(
       }
       if (!visibleSizes.includes(entry.size)) continue;
       for (const piece of entry.geometry.pieces) {
+        const off = pieceOffsets[piece.id];
+        const dx = off?.x ?? 0;
+        const dy = off?.y ?? 0;
         for (const kp of piece.keyPoints) {
-          pts.push(kp.point);
+          pts.push({ x: roundMm(kp.point.x + dx), y: roundMm(kp.point.y + dy) });
         }
       }
     }
     return pts;
-  }, [grading.baseSize, grading.entries, layers.nestedGrading, visibleSizes]);
+  }, [grading.baseSize, grading.entries, layers.nestedGrading, pieceOffsets, visibleSizes]);
+
+  const hasMovedPieces = useMemo(() => {
+    const pieceIds = new Set((baseEntry?.geometry.pieces ?? []).map((p) => p.id));
+    return Object.entries(pieceOffsets).some(
+      ([id, o]) => pieceIds.has(id) && (Math.abs(o.x) > 0.5 || Math.abs(o.y) > 0.5)
+    );
+  }, [baseEntry, pieceOffsets]);
 
   const screenToWorld = useCallback(
     (sx: number, sy: number): Point2D => ({
@@ -386,8 +419,12 @@ export const CadCanvas = forwardRef<CadCanvasHandle, CadCanvasProps>(
     const sx = e.clientX - rect.left;
     const sy = e.clientY - rect.top;
 
-    // Middle mouse or Pan mode -> pan
-    if (e.button === 1 || (tool === "pan" && e.button === 0)) {
+    // Middle mouse or Pan mode (or clicking empty canvas in move-piece mode) -> pan
+    if (
+      e.button === 1 ||
+      (tool === "pan" && e.button === 0) ||
+      (tool === "move-piece" && e.button === 0)
+    ) {
       e.currentTarget.setPointerCapture(e.pointerId);
       setIsPanning(true);
       dragStartRef.current = {
@@ -427,6 +464,23 @@ export const CadCanvas = forwardRef<CadCanvasHandle, CadCanvasProps>(
       setSnappedPoint(null);
     }
 
+    if (dragPieceRef.current) {
+      const dxWorld = roundMm(
+        (e.clientX - dragPieceRef.current.startClientX) / scale
+      );
+      const dyWorld = roundMm(
+        (e.clientY - dragPieceRef.current.startClientY) / scale
+      );
+      const pid = dragPieceRef.current.pieceId;
+      const nextX = roundMm(dragPieceRef.current.origX + dxWorld);
+      const nextY = roundMm(dragPieceRef.current.origY + dyWorld);
+      setPieceOffsets((prev) => ({
+        ...prev,
+        [pid]: { x: nextX, y: nextY },
+      }));
+      return;
+    }
+
     if (isPanning && dragStartRef.current) {
       const dx = e.clientX - dragStartRef.current.clientX;
       const dy = e.clientY - dragStartRef.current.clientY;
@@ -438,6 +492,14 @@ export const CadCanvas = forwardRef<CadCanvasHandle, CadCanvasProps>(
   };
 
   const handlePointerUp = (e: React.PointerEvent<SVGSVGElement>) => {
+    if (dragPieceRef.current) {
+      dragPieceRef.current = null;
+      setDraggingPieceId(null);
+      if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+        e.currentTarget.releasePointerCapture(e.pointerId);
+      }
+      return;
+    }
     if (isPanning) {
       setIsPanning(false);
       dragStartRef.current = null;
@@ -505,10 +567,9 @@ export const CadCanvas = forwardRef<CadCanvasHandle, CadCanvasProps>(
     return [...filtered].sort((a, b) => {
       if (a.isBase) return 1;
       if (b.isBase) return -1;
-      const order: Record<SizeCode, number> = { XL: 0, L: 1, M: 2, S: 3 };
-      return order[a.size] - order[b.size];
+      return grading.sizes.indexOf(b.size) - grading.sizes.indexOf(a.size);
     });
-  }, [grading.baseSize, grading.entries, layers.nestedGrading, visibleSizes]);
+  }, [grading.baseSize, grading.entries, grading.sizes, layers.nestedGrading, visibleSizes]);
 
   const invScale = roundMm(1 / scale);
 
@@ -735,10 +796,35 @@ export const CadCanvas = forwardRef<CadCanvasHandle, CadCanvasProps>(
                     )}
                   >
                     <Hand className="size-3" />
-                    <span className="hidden lg:inline">Di chuyển</span>
+                    <span className="hidden lg:inline">Bàn vẽ</span>
                   </button>
                 </TooltipTrigger>
-                <TooltipContent>Kéo thả di chuyển bàn vẽ (Pan)</TooltipContent>
+                <TooltipContent>Kéo thả di chuyển toàn bàn vẽ (Pan)</TooltipContent>
+              </Tooltip>
+
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setTool("move-piece");
+                      setMeasureA(null);
+                      setMeasureB(null);
+                    }}
+                    className={cn(
+                      "inline-flex items-center gap-1 rounded px-2 py-0.5 text-[11px] font-medium transition-all cursor-pointer",
+                      tool === "move-piece"
+                        ? "bg-white text-[#4F46E5] shadow-2xs"
+                        : "text-slate-600 hover:text-[#0F172A]"
+                    )}
+                  >
+                    <Move className="size-3" />
+                    <span className="hidden lg:inline">Di chuyển mảnh</span>
+                  </button>
+                </TooltipTrigger>
+                <TooltipContent>
+                  Chọn và kéo từng chi tiết rập di chuyển độc lập (Move Piece)
+                </TooltipContent>
               </Tooltip>
 
               <Tooltip>
@@ -812,6 +898,25 @@ export const CadCanvas = forwardRef<CadCanvasHandle, CadCanvasProps>(
                 </TooltipTrigger>
                 <TooltipContent>Căn giữa toàn bộ rập (Fit to Screen)</TooltipContent>
               </Tooltip>
+
+              {hasMovedPieces && (
+                <Tooltip>
+                  <TooltipTrigger asChild>
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      onClick={() => setPieceOffsets({})}
+                      className="ml-0.5 h-6 gap-1 px-2 text-[10.5px] border-indigo-200 bg-indigo-50/70 text-[#4F46E5]"
+                    >
+                      <RotateCcw className="size-3" />
+                      Xếp lại
+                    </Button>
+                  </TooltipTrigger>
+                  <TooltipContent>
+                    Đưa tất cả các mảnh rập về vị trí mặc định
+                  </TooltipContent>
+                </Tooltip>
+              )}
             </div>
           </div>
 
@@ -833,26 +938,26 @@ export const CadCanvas = forwardRef<CadCanvasHandle, CadCanvasProps>(
                 Nhảy size
               </button>
               {layers.nestedGrading &&
-                SIZE_DEFINITIONS.map((sz) => {
-                  const active = visibleSizes.includes(sz.code);
+                grading.entries.map((entry) => {
+                  const active = visibleSizes.includes(entry.size);
                   return (
                     <button
-                      key={sz.code}
+                      key={entry.size}
                       type="button"
-                      onClick={() => onToggleSize(sz.code)}
+                      onClick={() => onToggleSize(entry.size)}
                       className={cn(
                         "inline-flex items-center gap-1 rounded px-1.5 py-0.5 font-mono text-[10.5px] font-bold transition-all cursor-pointer border",
                         active
                           ? "bg-white text-[#0F172A] border-slate-300 shadow-2xs"
                           : "bg-transparent text-slate-400 border-transparent opacity-50 hover:opacity-80"
                       )}
-                      title={`Bật/tắt lớp Size ${sz.code}`}
+                      title={`Bật/tắt lớp Size ${entry.size}`}
                     >
                       <span
                         className="size-1.5 rounded-full"
-                        style={{ backgroundColor: sz.color }}
+                        style={{ backgroundColor: entry.color }}
                       />
-                      {sz.code}
+                      {entry.size}
                     </button>
                   );
                 })}
@@ -1065,7 +1170,11 @@ export const CadCanvas = forwardRef<CadCanvasHandle, CadCanvasProps>(
                 ? isPanning
                   ? "cursor-grabbing"
                   : "cursor-grab"
-                : "cursor-crosshair"
+                : tool === "move-piece"
+                  ? draggingPieceId
+                    ? "cursor-grabbing"
+                    : "cursor-default"
+                  : "cursor-crosshair"
             )}
             style={{
               left: RULER_SIZE,
@@ -1197,9 +1306,23 @@ export const CadCanvas = forwardRef<CadCanvasHandle, CadCanvasProps>(
                           : piece.keyPoints.find((k) => k.code === "W3") ??
                             piece.keyPoints[0];
 
+                      const pieceOff = pieceOffsets[piece.id];
+                      const pieceTransform =
+                        pieceOff && (pieceOff.x !== 0 || pieceOff.y !== 0)
+                          ? `translate(${pieceOff.x}, ${pieceOff.y})`
+                          : undefined;
+
                       return (
                         <g
                           key={`${entry.size}-${piece.id}`}
+                          transform={pieceTransform}
+                          className={
+                            tool === "move-piece"
+                              ? draggingPieceId === piece.id
+                                ? "cursor-grabbing"
+                                : "cursor-move"
+                              : undefined
+                          }
                           onPointerEnter={() => {
                             if (isBase) setHoveredPieceId(piece.id);
                           }}
@@ -1208,11 +1331,32 @@ export const CadCanvas = forwardRef<CadCanvasHandle, CadCanvasProps>(
                               setHoveredPieceId(null);
                             }
                           }}
+                          onPointerDown={(ev) => {
+                            if (tool === "move-piece" && ev.button === 0) {
+                              ev.stopPropagation();
+                              const svgEl = ev.currentTarget.ownerSVGElement;
+                              svgEl?.setPointerCapture(ev.pointerId);
+                              const cur = pieceOffsets[piece.id] ?? { x: 0, y: 0 };
+                              dragPieceRef.current = {
+                                pieceId: piece.id,
+                                startClientX: ev.clientX,
+                                startClientY: ev.clientY,
+                                origX: cur.x,
+                                origY: cur.y,
+                              };
+                              setDraggingPieceId(piece.id);
+                              onSelectPiece(piece.id);
+                            }
+                          }}
                           onClick={(ev) => {
-                            if (tool === "pan") {
+                            if (tool === "pan" || tool === "move-piece") {
                               ev.stopPropagation();
                               onSelectPiece(
-                                selectedPieceId === piece.id ? null : piece.id
+                                tool === "move-piece"
+                                  ? piece.id
+                                  : selectedPieceId === piece.id
+                                    ? null
+                                    : piece.id
                               );
                             }
                           }}

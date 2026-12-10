@@ -744,13 +744,35 @@ export function buildBaggyJean3D(
 
   const mHip = bodyBaseProfileAtY(lm.yHip, body, category);
   const mWaistLow = bodyBaseProfileAtY(yFrontTop, body, category);
+  const isCurved = p.waistbandType === "curved";
 
-  const rWaistJean = Math.max(mWaistLow.rx + 0.55, p.waist / (2 * Math.PI));
-  const rHipJean = Math.max(mHip.rx + 1.2, p.hip / (2 * Math.PI));
-  const rxHip = Math.max(mHip.rx + 1.5, rHipJean * 1.14);
-  const rzHip = Math.max(mHip.rz + 1.8, rHipJean * 0.9);
-  const rxWaist = Math.max(mWaistLow.rx + 0.7, rWaistJean * 1.05);
-  const rzWaist = Math.max(mWaistLow.rz + 0.7, rWaistJean * 0.84);
+  // Tailored waist fit hugging real mannequin contour (eliminates floating wide ring around slim waist!)
+  const waistEaseCm = Math.max(0.28, Math.min(0.85, 0.34 + Math.max(0, p.waist - body.waistCm) * 0.032));
+  const rHipJean = Math.max(mHip.rx + 1.0, p.hip / (2 * Math.PI));
+  const rxHip = Math.max(mHip.rx + 1.15, rHipJean * 1.1);
+  const rzHip = Math.max(mHip.rz + 1.35, rHipJean * 0.88);
+  const rxWaist = mWaistLow.rx + waistEaseCm;
+  const rzWaist = mWaistLow.rz + waistEaseCm;
+
+  // Shared exact waist seam curve so Waistband & Jean Body share ONE identical zero-gap boundary!
+  const waistTopAtTheta = (theta: number): { yTop: number; ySeam: number } => {
+    const sinT = Math.sin(theta);
+    const contourDip = isCurved ? -0.32 * Math.max(0, sinT) : 0;
+    const yTop = (yFrontTop + yBackTop) / 2 - ((yBackTop - yFrontTop) / 2) * sinT + contourDip;
+    return { yTop, ySeam: yTop - wbH };
+  };
+
+  // Exact snug mannequin-hugging waist outer surface at any height y along the waistband/top-pelvis
+  const sampleSnugWaistPoint = (theta: number, y: number, extraR = 0): THREE.Vector3 => {
+    const surf = mannequinSurfaceAt(y, theta, body, category);
+    const rBody = Math.hypot(surf.x, surf.z - surf.zOff);
+    const rFinal = rBody + waistEaseCm + extraR;
+    return new THREE.Vector3(
+      rFinal * Math.cos(theta),
+      y,
+      rFinal * Math.sin(theta) + surf.zOff
+    );
+  };
 
   // Align wide straight Super Baggy legs DIRECTLY over the real posed MakeHuman leg centers & radii!
   const rThighRaw = p.thigh / (2 * Math.PI);
@@ -777,8 +799,7 @@ export function buildBaggyJean3D(
     const cosT = Math.cos(theta);
     const sinT = Math.sin(theta);
 
-    const yTopSeamAtTheta =
-      (yFrontTop + yBackTop) / 2 - ((yBackTop - yFrontTop) / 2) * sinT - wbH;
+    const { ySeam: yTopSeamAtTheta } = waistTopAtTheta(theta);
 
     if (v <= vCrotch) {
       const legV = v / vCrotch;
@@ -818,12 +839,15 @@ export function buildBaggyJean3D(
       return new THREE.Vector3(side * x, y, z);
     }
 
-    // ABOVE CROTCH (v in [vCrotch, 1.0]): SEAMLESS CONTINUOUS PELVIS hugging real MakeHuman hip & low waist!
+    // ABOVE CROTCH (v in [vCrotch, 1.0]): SEAMLESS CONTINUOUS PELVIS smoothly converging to exact snug waist seam!
     const s = (v - vCrotch) / (1 - vCrotch);
     const hipCurve = Math.sin(Math.min(1, s * 1.45) * Math.PI * 0.5);
-    const rxPelvis = lerp(rxHip * (0.99 + 0.02 * hipCurve), rxWaist, Math.pow(s, 1.15));
-    const rzPelvis = lerp(rzHip * (0.99 + 0.02 * hipCurve), rzWaist, Math.pow(s, 1.15));
+    const rxPelvis = lerp(rxHip * (0.99 + 0.02 * hipCurve), rxWaist, Math.pow(s, 1.1));
+    const rzPelvis = lerp(rzHip * (0.99 + 0.02 * hipCurve), rzWaist, Math.pow(s, 1.1));
     const zOff = lerp(legZTop, mWaistLow.zOffset, s);
+    // Global angle around waist for seamless snug convergence near top seam (s -> 1.0)
+    const worldTheta = Math.atan2(sinT, side * Math.max(0.0001, Math.abs(cosT)));
+    const waistSnap = smoothstep(0.62, 1.0, s);
 
     if (cosT >= 0) {
       const blend = smoothstep(0, 0.34, s);
@@ -832,19 +856,24 @@ export function buildBaggyJean3D(
 
       const xPel = rxPelvis * cosT;
       const seatCurve =
-        Math.max(0, -sinT) * 0.45 * Math.sin(Math.min(1, s * 1.1) * Math.PI);
+        Math.max(0, -sinT) * 0.42 * Math.sin(Math.min(1, s * 1.1) * Math.PI);
       const zPel = (rzPelvis + seatCurve) * sinT + zOff;
 
-      const x = lerp(xLegTop, xPel, blend);
-      const z = lerp(zLegTop, zPel, blend);
+      const xRaw = lerp(xLegTop, xPel, blend);
+      const zRaw = lerp(zLegTop, zPel, blend);
       const y = lerp(yCrotch, yTopSeamAtTheta, s);
-      return enforceMannequinClearance(
-        new THREE.Vector3(side * x, y, z),
+      const pelPt = enforceMannequinClearance(
+        new THREE.Vector3(side * xRaw, y, zRaw),
         body,
         category,
-        0.9,
+        0.55,
         true
       );
+      if (waistSnap > 0.001) {
+        const snugPt = sampleSnugWaistPoint(worldTheta, y, 0);
+        pelPt.lerp(snugPt, waistSnap);
+      }
+      return pelPt;
     } else {
       const innerDepth = -cosT;
       const xLegTop = Math.max(0, legCenterCrotchX + rxThigh * cosT);
@@ -857,18 +886,23 @@ export function buildBaggyJean3D(
       const y = lerp(yCrotch, yTopSeamAtTheta, s * riseFactor);
 
       const seatCurve =
-        Math.max(0, -sinT) * 0.4 * Math.sin(Math.min(1, s * riseFactor * 1.1) * Math.PI);
-      const pinchZ = sinT >= 0 ? 0.12 : 0.28;
+        Math.max(0, -sinT) * 0.38 * Math.sin(Math.min(1, s * riseFactor * 1.1) * Math.PI);
+      const pinchZ = sinT >= 0 ? 0.1 : 0.24;
       const zTarget = (rzPelvis + seatCurve) * sinT * (1 - pinchZ * innerDepth) + zOff;
       const z = lerp(zLegTop, zTarget, blend);
 
-      return enforceMannequinClearance(
+      const innerPt = enforceMannequinClearance(
         new THREE.Vector3(side * x, y, z),
         body,
         category,
-        0.95,
+        0.58,
         true
       );
+      if (waistSnap > 0.001 && innerDepth < 0.25) {
+        const snugPt = sampleSnugWaistPoint(sinT >= 0 ? Math.PI / 2 : -Math.PI / 2, y, 0);
+        innerPt.z = lerp(innerPt.z, snugPt.z, waistSnap * (1 - innerDepth * 4));
+      }
+      return innerPt;
     }
   };
 
@@ -904,9 +938,9 @@ export function buildBaggyJean3D(
           const vBot = 0.785 - pointDip;
           const vPos = lerp(vBot, vTop, v);
           const pt3 = sampleUnifiedHalfJean(side, theta, vPos);
-          // Uniform clean +0.52 cm offset along outward normal so curved surface NEVER z-fights!
-          const borderFade = Math.min(1, u * 10, (1 - u) * 10, v * 10, (1 - v) * 10);
-          const push = 0.34 + 0.2 * smoothstep(0, 1, borderFade);
+          // Crisp +0.18 cm tailored patch pocket relief (flush edges, ZERO bulky brick protrusion!)
+          const borderFade = Math.min(1, u * 12, (1 - u) * 12, v * 12, (1 - v) * 12);
+          const push = 0.08 + 0.12 * smoothstep(0, 1, borderFade);
           const rad = Math.hypot(pt3.x, pt3.z) || 1;
           return new THREE.Vector3(
             pt3.x + (pt3.x / rad) * push,
@@ -931,81 +965,83 @@ export function buildBaggyJean3D(
     ...pocketMeshes,
   ]);
 
-  // Contoured Crisp Folded Denim Waistband (1 5/8") hugging real waist + 5 Real 3D Denim Belt Loops!
-  const isCurved = p.waistbandType === "curved";
+  // Tailored Thin-Cloth Folded Denim Waistband (ZERO white gap, ZERO thick puffy lifebuoy ring!)
+  // Starts 0.35 cm BELOW waist seam (`t = -0.09`) so seam overlap is 100% water-tight!
   const sampleWaistband = (theta: number, t: number, extraR = 0): THREE.Vector3 => {
-    const sinT = Math.sin(theta);
-    const yTopHere = (yFrontTop + yBackTop) / 2 - ((yBackTop - yFrontTop) / 2) * sinT;
-    const contourDip = isCurved ? -0.4 * Math.max(0, sinT) : 0;
-    const y = yTopHere - wbH + t * wbH + contourDip;
-    const surf = mannequinSurfaceAt(y, theta, body, category);
-    const rBody = Math.hypot(surf.x, surf.z - surf.zOff);
-    const bevel = Math.sin(Math.max(0, Math.min(1, t)) * Math.PI) * 0.16;
-    const rOut = Math.max(rBody + 0.56, Math.hypot(rxWaist * Math.cos(theta), rzWaist * Math.sin(theta)) + 0.12);
-    const rFinal = rOut + bevel + extraR;
-    return new THREE.Vector3(
-      rFinal * Math.cos(theta),
-      y,
-      rFinal * Math.sin(theta) + surf.zOff
-    );
+    const { ySeam } = waistTopAtTheta(theta);
+    const y = ySeam + t * wbH;
+    const bevel = Math.sin(Math.max(0, Math.min(1, t)) * Math.PI) * 0.04;
+    return sampleSnugWaistPoint(theta, y, 0.08 + bevel + extraR);
   };
 
   const wbParts: THREE.BufferGeometry[] = [
     buildLoftedTubeGeometry(
       96,
-      16,
+      18,
       (theta, v) => {
-        if (v <= 0.74) {
-          return sampleWaistband(theta, v / 0.74, 0);
+        if (v <= 0.72) {
+          // Outer denim waistband face seamlessly overlapping 0.35 cm below top of jean body
+          const tOut = lerp(-0.09, 1.0, v / 0.72);
+          return sampleWaistband(theta, tOut, 0);
         }
-        // Crisp 0.45 cm folded top denim rim turning cleanly inward onto waist (ZERO puffy tube, ZERO air gap!)
-        const inT = (v - 0.74) / 0.26;
-        const sinT = Math.sin(theta);
-        const yTopHere = (yFrontTop + yBackTop) / 2 - ((yBackTop - yFrontTop) / 2) * sinT;
-        const contourDip = isCurved ? -0.4 * Math.max(0, sinT) : 0;
-        const y = yTopHere + contourDip - inT * wbH * 0.4 + Math.sin(Math.min(1, inT * 2) * Math.PI) * 0.1;
-        const outerTop = sampleWaistband(theta, 1.0, 0);
-        const surf = mannequinSurfaceAt(y, theta, body, category);
-        const rInner = Math.hypot(surf.x, surf.z - surf.zOff) + 0.08;
-        const rOuter = Math.hypot(outerTop.x, outerTop.z - surf.zOff);
-        const rHere = lerp(rOuter, rInner, smoothstep(0, 0.55, inT));
-        return new THREE.Vector3(rHere * Math.cos(theta), y, rHere * Math.sin(theta) + surf.zOff);
+        // True 2.2 mm double-layer folded top denim edge & inner facing (ZERO fat horizontal shelf!)
+        const inT = (v - 0.72) / 0.28;
+        const { yTop, ySeam } = waistTopAtTheta(theta);
+        if (inT <= 0.25) {
+          // Crisp 2.2 mm rounded top rim turning inward
+          const rimT = inT / 0.25;
+          const y = yTop + Math.sin(rimT * Math.PI) * 0.05;
+          return sampleSnugWaistPoint(theta, y, lerp(0.08, -0.14, rimT));
+        }
+        // Thin inner waistband lining going straight down inside against mannequin waist
+        const dropT = (inT - 0.25) / 0.75;
+        const y = lerp(yTop, ySeam - 0.25, dropT);
+        return sampleSnugWaistPoint(theta, y, -0.14);
       },
       false
     ),
   ];
 
-  // 5 Authentic Belt Loops (2 Front, 2 Side over Yoke, 1 Center Back)
+  // 5 Crisp Flat-Sewn Belt Loops snug against waistband outer face
   const loopAngles = [Math.PI * 0.3, Math.PI * 0.7, -Math.PI * 0.12, -Math.PI * 0.88, -Math.PI * 0.5];
   for (const ang of loopAngles) {
-    const halfAng = 0.036;
+    const halfAng = 0.032;
     const loopGeo = buildSurfacePatchGeometry(4, 8, (u, v) => {
       const th = lerp(ang - halfAng, ang + halfAng, u);
-      const arch = Math.sin(v * Math.PI) * 0.36;
-      return sampleWaistband(th, lerp(-0.12, 1.08, v), 0.22 + arch);
+      const arch = Math.sin(v * Math.PI) * 0.14;
+      return sampleWaistband(th, lerp(-0.04, 1.02, v), 0.05 + arch);
     });
     wbParts.push(loopGeo);
   }
   const waistbandGeometry = mergeSimpleBufferGeometries(wbParts);
 
-  // Golden Glo Contrast Denim Topstitching (Outseams, Hem, Back Yoke V-Seam, J-Fly, Back Pockets, Front Scoop)
+  // Flush Golden Glo Contrast Denim Topstitching (+0.06 cm directly on surface — ZERO floating lines!)
   const seamSegments: number[] = [];
   const pushPoly = (pts: THREE.Vector3[]) => {
     for (let k = 0; k < pts.length - 1; k++) {
       seamSegments.push(pts[k].x, pts[k].y, pts[k].z, pts[k + 1].x, pts[k + 1].y, pts[k + 1].z);
     }
   };
-  const offsetOut = (v: THREE.Vector3, amt = 0.22): THREE.Vector3 => {
+  const offsetOut = (v: THREE.Vector3, amt = 0.07): THREE.Vector3 => {
     const rad = Math.hypot(v.x, v.z) || 1;
     return new THREE.Vector3(v.x + (v.x / rad) * amt, v.y, v.z + (v.z / rad) * amt);
   };
 
+  // Waistband top & bottom lockstitch rings
+  for (const tWb of [0.1, 0.9]) {
+    const wbRing: THREE.Vector3[] = [];
+    for (let i = 0; i <= 72; i++) {
+      wbRing.push(sampleWaistband((i / 72) * Math.PI * 2, tWb, 0.05));
+    }
+    pushPoly(wbRing);
+  }
+
   for (const side of [-1, 1] as const) {
-    // Outseam from hem all the way to waistband
+    // Outseam from hem all the way to waistband seam (flush +0.06 cm!)
     const outPts: THREE.Vector3[] = [];
-    for (let j = 0; j <= 50; j++) {
-      const pOut = sampleUnifiedHalfJean(side, 0, j / 50);
-      pOut.x += side * 0.22;
+    for (let j = 0; j <= 52; j++) {
+      const pOut = sampleUnifiedHalfJean(side, 0, j / 52);
+      pOut.x += side * 0.06;
       outPts.push(pOut);
     }
     pushPoly(outPts);
@@ -1016,72 +1052,73 @@ export function buildBaggyJean3D(
       const pH = sampleUnifiedHalfJean(side, (i / 48) * Math.PI * 2, 0.02);
       const dx = pH.x - side * legCenterHemX;
       const rad = Math.hypot(dx, pH.z) || 1;
-      hemRing.push(new THREE.Vector3(pH.x + (dx / rad) * 0.22, pH.y, pH.z + (pH.z / rad) * 0.22));
+      hemRing.push(new THREE.Vector3(pH.x + (dx / rad) * 0.07, pH.y, pH.z + (pH.z / rad) * 0.07));
     }
     pushPoly(hemRing);
 
     // Back Yoke V-seam (2" @CB -> 3/4" @SS)
     const yokePts: THREE.Vector3[] = [];
-    for (let i = 0; i <= 18; i++) {
-      const theta = lerp(-Math.PI / 2, 0, i / 18); // CB -> Outer Side Seam
+    for (let i = 0; i <= 20; i++) {
+      const theta = lerp(-Math.PI / 2, 0, i / 20);
       const cbWeight = Math.abs(Math.sin(theta));
       const vYoke = 0.96 - 0.045 * cbWeight;
-      yokePts.push(offsetOut(sampleUnifiedHalfJean(side, theta, vYoke), 0.26));
+      yokePts.push(offsetOut(sampleUnifiedHalfJean(side, theta, vYoke), 0.07));
     }
     pushPoly(yokePts);
 
-    // Front Scoop Pocket topstitch curve
+    // Front Scoop Pocket topstitch curve (flush on denim surface!)
     const scoopPts: THREE.Vector3[] = [];
-    for (let i = 0; i <= 14; i++) {
-      const t = i / 14;
-      const theta = lerp(0.03, 0.72, t);
-      const vScoop = 0.995 - 0.09 * Math.pow(1 - t, 1.5);
-      scoopPts.push(offsetOut(sampleUnifiedHalfJean(side, theta, vScoop), 0.28));
+    for (let i = 0; i <= 18; i++) {
+      const t = i / 18;
+      const theta = lerp(0.04, 0.68, t);
+      const vScoop = 0.992 - 0.088 * Math.pow(1 - t, 1.5);
+      scoopPts.push(offsetOut(sampleUnifiedHalfJean(side, theta, vScoop), 0.07));
     }
     pushPoly(scoopPts);
 
-    // Pentagonal Back Patch Pocket double topstitch outline
+    // Pentagonal Back Patch Pocket topstitch directly on raised pocket surface
     if (p.includeFivePockets) {
       const tInner = -Math.PI / 2 + 0.14;
       const tOuter = -Math.PI / 2 + 0.72;
       const tMid = (tInner + tOuter) / 2;
-      const p1 = offsetOut(sampleUnifiedHalfJean(side, tInner, 0.895), 0.62);
-      const p2 = offsetOut(sampleUnifiedHalfJean(side, tOuter, 0.915), 0.62);
-      const p3 = offsetOut(sampleUnifiedHalfJean(side, tOuter, 0.785), 0.62);
-      const p4 = offsetOut(sampleUnifiedHalfJean(side, tMid, 0.753), 0.62);
-      const p5 = offsetOut(sampleUnifiedHalfJean(side, tInner, 0.785), 0.62);
+      const p1 = offsetOut(sampleUnifiedHalfJean(side, tInner, 0.895), 0.24);
+      const p2 = offsetOut(sampleUnifiedHalfJean(side, tOuter, 0.915), 0.24);
+      const p3 = offsetOut(sampleUnifiedHalfJean(side, tOuter, 0.785), 0.24);
+      const p4 = offsetOut(sampleUnifiedHalfJean(side, tMid, 0.753), 0.24);
+      const p5 = offsetOut(sampleUnifiedHalfJean(side, tInner, 0.785), 0.24);
       pushPoly([p1, p2, p3, p4, p5, p1]);
     }
   }
 
-  // J-Stitch Front Fly
+  // J-Stitch Front Fly (flush +0.07 cm!)
   const flyPts: THREE.Vector3[] = [];
-  for (let i = 0; i <= 14; i++) {
-    const t = i / 14;
-    const theta = Math.PI / 2 - 0.18 * (1 - Math.pow(t, 4));
-    const v = 0.995 - t * 0.175;
-    flyPts.push(offsetOut(sampleUnifiedHalfJean(-1, theta, v), 0.3));
+  for (let i = 0; i <= 18; i++) {
+    const t = i / 18;
+    const theta = Math.PI / 2 - 0.16 * (1 - Math.pow(t, 4));
+    const v = 0.992 - t * 0.168;
+    flyPts.push(offsetOut(sampleUnifiedHalfJean(-1, theta, v), 0.07));
   }
   pushPoly(flyPts);
 
   const seamLinesGeometry = new THREE.BufferGeometry();
   seamLinesGeometry.setAttribute("position", new THREE.Float32BufferAttribute(seamSegments, 3));
 
-  // 27L Antique Copper Front Button + 3x 14L Brass Rivets
+  // 27L Antique Copper Front Button + 3x Flush 14L Brass Rivets (seated directly in fabric!)
   const hwParts: THREE.BufferGeometry[] = [];
-  const btnPos = sampleWaistband(Math.PI / 2, 0.52, 0.28);
-  const btnGeo = new THREE.CylinderGeometry(0.88, 0.88, 0.36, 20);
+  const btnPos = sampleWaistband(Math.PI / 2, 0.52, 0.08);
+  const btnGeo = new THREE.CylinderGeometry(0.76, 0.76, 0.24, 20);
   btnGeo.rotateX(Math.PI / 2);
   btnGeo.translate(btnPos.x, btnPos.y, btnPos.z);
   hwParts.push(btnGeo);
 
   for (const [side, th, vPos] of [
-    [1, 0.08, 0.915] as const,
-    [-1, 0.08, 0.915] as const,
-    [1, 0.48, 0.97] as const,
+    [1, 0.07, 0.91] as const,
+    [-1, 0.07, 0.91] as const,
+    [1, 0.58, 0.978] as const,
+    [-1, 0.58, 0.978] as const,
   ]) {
-    const rp = offsetOut(sampleUnifiedHalfJean(side, th, vPos), 0.32);
-    const rv = new THREE.SphereGeometry(0.34, 12, 12);
+    const rp = offsetOut(sampleUnifiedHalfJean(side, th, vPos), 0.06);
+    const rv = new THREE.SphereGeometry(0.22, 12, 12);
     rv.translate(rp.x, rp.y, rp.z);
     hwParts.push(rv);
   }

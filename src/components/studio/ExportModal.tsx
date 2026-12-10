@@ -21,7 +21,6 @@ import type {
   ParamValues,
   SizeCode,
 } from "@/lib/cad/types";
-import { SIZE_DEFINITIONS } from "@/templates/circle-skirt/grading";
 import { cn } from "@/lib/utils";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -166,8 +165,9 @@ export function ExportModal({
         if (prev.length === 1) return prev;
         return prev.filter((s) => s !== code);
       }
-      const order: Record<SizeCode, number> = { S: 0, M: 1, L: 2, XL: 3 };
-      return [...prev, code].sort((a, b) => order[a] - order[b]);
+      return [...prev, code].sort(
+        (a, b) => grading.sizes.indexOf(a) - grading.sizes.indexOf(b)
+      );
     });
   };
 
@@ -190,7 +190,8 @@ export function ExportModal({
           includeSeamLines,
           includeMarkings,
           gradingOverrides,
-          ...(isCustomDigitized
+          ...(isCustomDigitized ||
+          grading.sizes.join(",") !== "S,M,L,XL"
             ? { customGrading: grading, customTemplateName: templateName }
             : {}),
         }),
@@ -449,37 +450,37 @@ export function ExportModal({
                     <span className="text-slate-300">|</span>
                     <button
                       type="button"
-                      onClick={() => setSelectedSizes(["S", "M", "L", "XL"])}
+                      onClick={() => setSelectedSizes([...grading.sizes])}
                       className="font-semibold text-[#4F46E5] hover:underline cursor-pointer"
                     >
-                      Chọn tất cả (S–XL)
+                      Chọn tất cả ({grading.sizes.length} size)
                     </button>
                   </div>
                 </div>
 
-                <div className="grid grid-cols-4 gap-2">
-                  {SIZE_DEFINITIONS.map((sz) => {
-                    const checked = selectedSizes.includes(sz.code);
-                    const isBase = sz.code === grading.baseSize;
+                <div className="flex flex-wrap gap-1.5">
+                  {grading.entries.map((entry) => {
+                    const checked = selectedSizes.includes(entry.size);
+                    const isBase = entry.size === grading.baseSize;
                     return (
                       <button
-                        key={sz.code}
+                        key={entry.size}
                         type="button"
-                        onClick={() => toggleSize(sz.code)}
+                        onClick={() => toggleSize(entry.size)}
                         className={cn(
-                          "flex items-center justify-center gap-1.5 rounded-lg border py-2 text-xs font-bold transition-all cursor-pointer",
+                          "flex min-w-[68px] flex-1 items-center justify-center gap-1.5 rounded-lg border px-2 py-1.5 text-xs font-bold transition-all cursor-pointer",
                           checked
                             ? "border-[#4F46E5] bg-indigo-50/70 text-[#0F172A] shadow-2xs"
                             : "border-[#E2E8F0] bg-white text-slate-400 hover:text-slate-600"
                         )}
                       >
                         <span
-                          className="size-2.5 rounded-full"
+                          className="size-2.5 rounded-full shrink-0"
                           style={{
-                            backgroundColor: checked ? sz.color : "#CBD5E1",
+                            backgroundColor: checked ? entry.color : "#CBD5E1",
                           }}
                         />
-                        {sz.code}
+                        {entry.size}
                         {isBase && (
                           <span className="text-[9px] font-semibold text-[#4F46E5]">
                             (Gốc)

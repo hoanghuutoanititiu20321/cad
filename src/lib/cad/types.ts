@@ -212,7 +212,7 @@ export interface TemplateSchema {
 
 /* ==================== Grading Types ==================== */
 
-export type SizeCode = "S" | "M" | "L" | "XL";
+export type SizeCode = string;
 
 export interface SizeDefinition {
   code: SizeCode;

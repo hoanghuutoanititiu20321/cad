@@ -8,6 +8,7 @@ import React, {
   useState,
 } from "react";
 import {
+  Check,
   CheckCircle2,
   Crop,
   Download,
@@ -17,10 +18,12 @@ import {
   ImageUp,
   Layers,
   Maximize,
+  PenTool,
   Ruler,
   ScanLine,
   Scissors,
   SlidersHorizontal,
+  Spline,
   Trash2,
   Undo2,
   Wand2,
@@ -29,13 +32,14 @@ import {
   buildDigitizedGradingResult,
   DEFAULT_DIGITIZE_OPTIONS,
   detectSuggestedPatternRoi,
+  enhancePatternImageData,
   extractPiecesFromImageData,
   type DigitizeOptions,
   type ExtractedRawPiece,
   type KnifeCutLine,
   type NormalizedRect,
 } from "@/lib/cad/imageDigitizer";
-import { roundCm } from "@/lib/cad/math";
+import { computeBoundingBoxFromPoints, roundCm } from "@/lib/cad/math";
 import { generatePatternPlt } from "@/lib/cad/plt";
 import type {
   FabricMaterialCode,
@@ -71,7 +75,12 @@ interface ImageDigitizerModalProps {
   onApplyToStudio: (payload: DigitizedPatternPayload) => void;
 }
 
-type CanvasMode = "crop" | "calibrate" | "knife";
+type CanvasMode =
+  | "crop"
+  | "calibrate"
+  | "knife"
+  | "trace-outer"
+  | "trace-internal";
 
 const MAX_PROCESS_DIM = 1100;
 
@@ -94,13 +103,20 @@ export function ImageDigitizerModal({
   const [showSourceImage, setShowSourceImage] = useState(true);
   const [sidebarTab, setSidebarTab] = useState<"setup" | "pieces">("setup");
 
-  // Drag states on SVG overlay (crop box drawing, 2-point ruler calibration, OR knife split line)
+  // Drag states on SVG overlay (crop box drawing, 2-point ruler calibration, knife split line, OR interactive Trace!)
   const [dragCropStart, setDragCropStart] = useState<Point2D | null>(null);
   const [calPointA, setCalPointA] = useState<Point2D | null>(null);
   const [calPointB, setCalPointB] = useState<Point2D | null>(null);
   const [isDraggingCal, setIsDraggingCal] = useState(false);
   const [knifeDragStart, setKnifeDragStart] = useState<Point2D | null>(null);
   const [knifeDragEnd, setKnifeDragEnd] = useState<Point2D | null>(null);
+  // Manual Trace / Digitize state (Đồ viền ngoài & Đồ đường nội vi)
+  const [tracePoints, setTracePoints] = useState<Point2D[]>([]);
+  const [traceCursor, setTraceCursor] = useState<Point2D | null>(null);
+  const [manualTracedPieces, setManualTracedPieces] = useState<ExtractedRawPiece[]>([]);
+  const [manualInternalsByPiece, setManualInternalsByPiece] = useState<
+    Record<string, Point2D[][]>
+  >({});
 
   // 1:1 Scaling mode: either 2-point ruler OR reference piece target height
   const [calMode, setCalMode] = useState<"piece-ref" | "two-point">("piece-ref");
@@ -162,6 +178,9 @@ export function ImageDigitizerModal({
       setCalPointB(null);
       setKnifeDragStart(null);
       setKnifeDragEnd(null);
+      setTracePoints([]);
+      setManualTracedPieces([]);
+      setManualInternalsByPiece({});
       setSelectedPieceId(null);
     };
     img.onerror = () => {
@@ -214,21 +233,43 @@ export function ImageDigitizerModal({
     return () => window.removeEventListener("paste", onPaste);
   });
 
+  // Live visual preview of sharpened/enhanced image when "Làm nét ảnh mờ" is toggled ON!
+  const displayImageUrl = useMemo(() => {
+    if (!imageUrl) return null;
+    if (!options.enhanceImage || !imageData || typeof document === "undefined") {
+      return imageUrl;
+    }
+    const enhanced = enhancePatternImageData(
+      imageData,
+      options.sharpenStrength ?? 1.2
+    );
+    const c = document.createElement("canvas");
+    c.width = enhanced.width;
+    c.height = enhanced.height;
+    const ctx = c.getContext("2d");
+    if (!ctx) return imageUrl;
+    ctx.putImageData(enhanced, 0, 0);
+    return c.toDataURL("image/png");
+  }, [imageData, imageUrl, options.enhanceImage, options.sharpenStrength]);
+
   // Realtime vector contour extraction from current ImageData + ROI + Threshold/Smoothing
   const rawExtracted = useMemo<ExtractedRawPiece[]>(() => {
     if (!imageData) return [];
     return extractPiecesFromImageData(imageData, roi, options);
   }, [imageData, roi, options]);
 
-  // Merge user per-piece edits cleanly
-  const pieces = useMemo<ExtractedRawPiece[]>(
-    () =>
-      rawExtracted.map((p) => ({
+  // Merge auto-detected pieces + manually traced pieces + manually traced internal lines
+  const pieces = useMemo<ExtractedRawPiece[]>(() => {
+    const combined = [...rawExtracted, ...manualTracedPieces];
+    return combined.map((p) => {
+      const extraInternals = manualInternalsByPiece[p.id] ?? [];
+      return {
         ...p,
+        internalPathsPx: [...(p.internalPathsPx ?? []), ...extraInternals],
         ...(pieceEdits[p.id] ?? {}),
-      })),
-    [pieceEdits, rawExtracted]
-  );
+      };
+    });
+  }, [manualInternalsByPiece, manualTracedPieces, pieceEdits, rawExtracted]);
 
   // Pick default tallest piece as reference piece for instant 1:1 scaling
   const effectiveRefPiece = useMemo(() => {
@@ -276,10 +317,80 @@ export function ImageDigitizerModal({
     return { x: roundCm(x, 1), y: roundCm(y, 1) };
   };
 
+  const commitCurrentTrace = () => {
+    if (canvasMode === "trace-outer" && tracePoints.length >= 3) {
+      const bbox = computeBoundingBoxFromPoints(tracePoints);
+      const nextIdx = rawExtracted.length + manualTracedPieces.length + 1;
+      const newId = `trace-piece-${Date.now()}`;
+      const newPiece: ExtractedRawPiece = {
+        id: newId,
+        code: `T-${String(nextIdx).padStart(2, "0")}`,
+        name: `Mảnh đồ lại #${manualTracedPieces.length + 1}`,
+        polygonPx: [...tracePoints],
+        internalPathsPx: [],
+        cornerIndices: tracePoints.map((_, i) => i),
+        bboxPx: bbox,
+        pixelArea: Math.round(bbox.width * bbox.height * 0.7),
+        enabled: true,
+        cutQuantity: 2,
+        materialCode: "C",
+        unfoldEdge: "none",
+        isManualTraced: true,
+      };
+      setManualTracedPieces((prev) => [...prev, newPiece]);
+      setSelectedPieceId(newId);
+      setTracePoints([]);
+      setTraceCursor(null);
+      return;
+    }
+
+    if (canvasMode === "trace-internal" && tracePoints.length >= 2) {
+      // Attach traced internal line to selected piece OR enclosing piece containing midpoint
+      const mid = tracePoints[Math.floor(tracePoints.length / 2)];
+      const enclosing =
+        pieces.find(
+          (p) =>
+            p.enabled &&
+            mid.x >= p.bboxPx.minX &&
+            mid.x <= p.bboxPx.maxX &&
+            mid.y >= p.bboxPx.minY &&
+            mid.y <= p.bboxPx.maxY
+        ) ??
+        pieces.find((p) => p.id === selectedPieceId) ??
+        pieces.find((p) => p.enabled);
+      if (enclosing) {
+        setManualInternalsByPiece((prev) => ({
+          ...prev,
+          [enclosing.id]: [...(prev[enclosing.id] ?? []), [...tracePoints]],
+        }));
+        setSelectedPieceId(enclosing.id);
+      }
+      setTracePoints([]);
+      setTraceCursor(null);
+    }
+  };
+
   const handleSvgPointerDown = (e: React.PointerEvent<SVGSVGElement>) => {
     if (!imageData || e.button !== 0) return;
     const pos = clientToImgPx(e);
     if (!pos) return;
+
+    if (canvasMode === "trace-outer" || canvasMode === "trace-internal") {
+      // Clicking very close to first point in trace-outer closes polygon cleanly!
+      if (
+        canvasMode === "trace-outer" &&
+        tracePoints.length >= 3 &&
+        Math.hypot(pos.x - tracePoints[0].x, pos.y - tracePoints[0].y) <
+          Math.max(10, imgSize.w * 0.015)
+      ) {
+        commitCurrentTrace();
+        return;
+      }
+      setTracePoints((prev) => [...prev, pos]);
+      setTraceCursor(pos);
+      return;
+    }
+
     e.currentTarget.setPointerCapture(e.pointerId);
 
     if (canvasMode === "crop") {
@@ -299,6 +410,11 @@ export function ImageDigitizerModal({
     if (!imageData) return;
     const pos = clientToImgPx(e);
     if (!pos) return;
+
+    if (canvasMode === "trace-outer" || canvasMode === "trace-internal") {
+      setTraceCursor(pos);
+      return;
+    }
 
     if (canvasMode === "crop" && dragCropStart) {
       const x0 = Math.min(dragCropStart.x, pos.x) / imgSize.w;
@@ -779,16 +895,76 @@ export function ImageDigitizerModal({
                       </div>
                     )}
 
-                    <div className="flex items-center justify-between rounded-lg border border-[#E2E8F0] bg-white px-2.5 py-2">
-                      <Label className="text-[11px] font-medium cursor-pointer">
-                        Tự làm mượt đường cong Bezier C1
-                      </Label>
-                      <Switch
-                        checked={options.smoothCurves}
-                        onCheckedChange={(v) =>
-                          setOptions((o) => ({ ...o, smoothCurves: v }))
-                        }
-                      />
+                    {/* Pre-processing & Internal Line Toggles */}
+                    <div className="space-y-1.5">
+                      <div className="rounded-lg border border-indigo-200/80 bg-white px-2.5 py-2 space-y-2">
+                        <div className="flex items-center justify-between">
+                          <Label className="text-[11px] font-semibold text-[#0F172A] cursor-pointer">
+                            Làm nét &amp; Khử mờ ảnh đầu vào
+                          </Label>
+                          <Switch
+                            checked={Boolean(options.enhanceImage)}
+                            onCheckedChange={(v) =>
+                              setOptions((o) => ({ ...o, enhanceImage: v }))
+                            }
+                          />
+                        </div>
+                        {options.enhanceImage && (
+                          <div className="space-y-1 pt-1 border-t border-slate-100">
+                            <div className="flex items-center justify-between text-[10px]">
+                              <span className="text-slate-500">Độ tăng nét (Sharpen)</span>
+                              <span className="font-mono font-bold text-[#4F46E5]">
+                                {(options.sharpenStrength ?? 1.2).toFixed(1)}×
+                              </span>
+                            </div>
+                            <Slider
+                              value={[options.sharpenStrength ?? 1.2]}
+                              min={0.5}
+                              max={2.5}
+                              step={0.1}
+                              onValueChange={([v]) =>
+                                setOptions((o) => ({ ...o, sharpenStrength: v }))
+                              }
+                            />
+                          </div>
+                        )}
+                      </div>
+
+                      <div className="flex items-center justify-between rounded-lg border border-[#E2E8F0] bg-white px-2.5 py-1.5">
+                        <Label className="text-[11px] font-medium cursor-pointer">
+                          Tự lấy đường nội vi (ly ben, cúp, túi)
+                        </Label>
+                        <Switch
+                          checked={options.extractInternalLines !== false}
+                          onCheckedChange={(v) =>
+                            setOptions((o) => ({ ...o, extractInternalLines: v }))
+                          }
+                        />
+                      </div>
+
+                      <div className="flex items-center justify-between rounded-lg border border-[#E2E8F0] bg-white px-2.5 py-1.5">
+                        <Label className="text-[11px] font-medium cursor-pointer">
+                          Lọc gai chữ / mũi tên dính viền
+                        </Label>
+                        <Switch
+                          checked={options.cleanSpurs !== false}
+                          onCheckedChange={(v) =>
+                            setOptions((o) => ({ ...o, cleanSpurs: v }))
+                          }
+                        />
+                      </div>
+
+                      <div className="flex items-center justify-between rounded-lg border border-[#E2E8F0] bg-white px-2.5 py-1.5">
+                        <Label className="text-[11px] font-medium cursor-pointer">
+                          Tự làm mượt đường cong Bezier C1
+                        </Label>
+                        <Switch
+                          checked={options.smoothCurves}
+                          onCheckedChange={(v) =>
+                            setOptions((o) => ({ ...o, smoothCurves: v }))
+                          }
+                        />
+                      </div>
                     </div>
                   </div>
 
@@ -1048,56 +1224,127 @@ export function ImageDigitizerModal({
                 <div className="flex items-center rounded-lg border border-[#E2E8F0] bg-slate-50 p-0.5">
                   <button
                     type="button"
-                    onClick={() => setCanvasMode("crop")}
+                    onClick={() => {
+                      setTracePoints([]);
+                      setCanvasMode("crop");
+                    }}
                     className={cn(
-                      "inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-[11px] font-semibold transition-all cursor-pointer",
+                      "inline-flex items-center gap-1 rounded-md px-2 py-1 text-[10.5px] font-semibold transition-all cursor-pointer",
                       canvasMode === "crop"
                         ? "bg-white text-[#4F46E5] shadow-2xs"
                         : "text-slate-600 hover:text-[#0F172A]"
                     )}
                   >
-                    <Crop className="size-3.5" />
-                    Khoanh vùng rập 2D
+                    <Crop className="size-3" />
+                    Khoanh vùng
                   </button>
                   <button
                     type="button"
                     onClick={() => {
+                      setTracePoints([]);
                       setCanvasMode("calibrate");
                       setCalMode("two-point");
                     }}
                     className={cn(
-                      "inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-[11px] font-semibold transition-all cursor-pointer",
+                      "inline-flex items-center gap-1 rounded-md px-2 py-1 text-[10.5px] font-semibold transition-all cursor-pointer",
                       canvasMode === "calibrate"
                         ? "bg-amber-500 text-white shadow-2xs"
                         : "text-slate-600 hover:text-[#0F172A]"
                     )}
                   >
-                    <Ruler className="size-3.5" />
-                    Kéo thước chuẩn 1:1
+                    <Ruler className="size-3" />
+                    Thước 1:1
                   </button>
                   <button
                     type="button"
-                    onClick={() => setCanvasMode("knife")}
+                    onClick={() => {
+                      setTracePoints([]);
+                      setCanvasMode("knife");
+                    }}
                     className={cn(
-                      "inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-[11px] font-semibold transition-all cursor-pointer",
+                      "inline-flex items-center gap-1 rounded-md px-2 py-1 text-[10.5px] font-semibold transition-all cursor-pointer",
                       canvasMode === "knife"
                         ? "bg-rose-600 text-white shadow-2xs"
                         : "text-slate-600 hover:text-[#0F172A]"
                     )}
                     title="Kéo đường dao rạch tách 2 mảnh rập bị dính nhau"
                   >
-                    <Scissors className="size-3.5" />
-                    Dao tách mảnh
+                    <Scissors className="size-3" />
+                    Dao tách
                     {(options.knifeCuts?.length ?? 0) > 0 && (
                       <span className="rounded-full bg-white/25 px-1 font-mono text-[9.5px]">
                         {options.knifeCuts?.length}
                       </span>
                     )}
                   </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setTracePoints([]);
+                      setCanvasMode("trace-outer");
+                    }}
+                    className={cn(
+                      "inline-flex items-center gap-1 rounded-md px-2 py-1 text-[10.5px] font-semibold transition-all cursor-pointer",
+                      canvasMode === "trace-outer"
+                        ? "bg-[#4F46E5] text-white shadow-2xs"
+                        : "text-slate-600 hover:text-[#0F172A]"
+                    )}
+                    title="Đồ lại đường bao ngoài sạch theo ảnh gốc (Trace Piece)"
+                  >
+                    <PenTool className="size-3" />
+                    Đồ viền
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setTracePoints([]);
+                      setCanvasMode("trace-internal");
+                    }}
+                    className={cn(
+                      "inline-flex items-center gap-1 rounded-md px-2 py-1 text-[10.5px] font-semibold transition-all cursor-pointer",
+                      canvasMode === "trace-internal"
+                        ? "bg-violet-600 text-white shadow-2xs"
+                        : "text-slate-600 hover:text-[#0F172A]"
+                    )}
+                    title="Đồ thêm đường nội vi (ly ben, đường cúp, túi) vào mảnh rập"
+                  >
+                    <Spline className="size-3" />
+                    Đồ nội vi
+                  </button>
                 </div>
 
                 {imageData && (
                   <>
+                    {(canvasMode === "trace-outer" ||
+                      canvasMode === "trace-internal") &&
+                      tracePoints.length > 0 && (
+                        <div className="flex items-center gap-1">
+                          <Button
+                            size="sm"
+                            onClick={commitCurrentTrace}
+                            disabled={
+                              canvasMode === "trace-outer"
+                                ? tracePoints.length < 3
+                                : tracePoints.length < 2
+                            }
+                            className="h-7 px-2 text-[10.5px] bg-emerald-600 hover:bg-emerald-700"
+                          >
+                            <Check className="size-3" />
+                            Xong ({tracePoints.length}đ)
+                          </Button>
+                          <Button
+                            variant="outline"
+                            size="sm"
+                            onClick={() =>
+                              setTracePoints((pts) => pts.slice(0, -1))
+                            }
+                            className="h-7 px-2 text-[10.5px]"
+                          >
+                            <Undo2 className="size-3" />
+                            Lùi
+                          </Button>
+                        </div>
+                      )}
                     {(options.knifeCuts?.length ?? 0) > 0 && (
                       <Button
                         variant="outline"
@@ -1225,19 +1472,23 @@ export function ImageDigitizerModal({
                     onPointerDown={handleSvgPointerDown}
                     onPointerMove={handleSvgPointerMove}
                     onPointerUp={handleSvgPointerUp}
+                    onDoubleClick={() => {
+                      if (
+                        canvasMode === "trace-outer" ||
+                        canvasMode === "trace-internal"
+                      ) {
+                        commitCurrentTrace();
+                      }
+                    }}
                     className={cn(
                       "h-full w-full select-none touch-none",
-                      canvasMode === "crop"
-                        ? "cursor-crosshair"
-                        : canvasMode === "knife"
-                          ? "cursor-crosshair"
-                          : "cursor-cell"
+                      canvasMode === "calibrate" ? "cursor-cell" : "cursor-crosshair"
                     )}
                   >
-                    {/* Source 2D Pattern Image */}
-                    {showSourceImage && (
+                    {/* Source 2D Pattern Image (live enhanced preview when Làm nét is ON) */}
+                    {showSourceImage && displayImageUrl && (
                       <image
-                        href={imageUrl}
+                        href={displayImageUrl}
                         x={0}
                         y={0}
                         width={imgSize.w}
@@ -1306,6 +1557,19 @@ export function ImageDigitizerModal({
                             strokeWidth={isSel ? 2.6 : 2.0}
                             vectorEffect="non-scaling-stroke"
                           />
+                          {/* Extracted & Traced Internal Lines (Ly ben, đường cúp, túi) */}
+                          {(p.internalPathsPx ?? []).map((line, li) => (
+                            <polyline
+                              key={`${p.id}-int-${li}`}
+                              points={line.map((v) => `${v.x},${v.y}`).join(" ")}
+                              fill="none"
+                              stroke="#7C3AED"
+                              strokeWidth={1.8}
+                              strokeDasharray="5 3"
+                              vectorEffect="non-scaling-stroke"
+                              className="pointer-events-none"
+                            />
+                          ))}
                           {/* Clean Piece Code + 1:1 Real Dimension Pill */}
                           <g className="pointer-events-none">
                             <text
@@ -1401,6 +1665,50 @@ export function ImageDigitizerModal({
                       </g>
                     )}
 
+                    {/* Live Interactive Trace Polyline Overlay (Đồ viền ngoài / Đồ nội vi) */}
+                    {tracePoints.length > 0 && (
+                      <g className="pointer-events-none">
+                        <polyline
+                          points={[
+                            ...tracePoints,
+                            ...(traceCursor ? [traceCursor] : []),
+                          ]
+                            .map((v) => `${v.x},${v.y}`)
+                            .join(" ")}
+                          fill={
+                            canvasMode === "trace-outer"
+                              ? "rgba(79,70,229,0.14)"
+                              : "none"
+                          }
+                          stroke={
+                            canvasMode === "trace-outer" ? "#4F46E5" : "#7C3AED"
+                          }
+                          strokeWidth={2.4}
+                          strokeDasharray={
+                            canvasMode === "trace-internal" ? "6 3" : undefined
+                          }
+                          vectorEffect="non-scaling-stroke"
+                        />
+                        {tracePoints.map((tp, ti) => (
+                          <circle
+                            key={`tp-${ti}`}
+                            cx={tp.x}
+                            cy={tp.y}
+                            r={ti === 0 && canvasMode === "trace-outer" ? 5.5 : 3.8}
+                            fill={
+                              ti === 0 && canvasMode === "trace-outer"
+                                ? "#10B981"
+                                : canvasMode === "trace-outer"
+                                  ? "#4F46E5"
+                                  : "#7C3AED"
+                            }
+                            stroke="#FFFFFF"
+                            strokeWidth={1.5}
+                          />
+                        ))}
+                      </g>
+                    )}
+
                     {/* 2-Point Calibration Ruler Line */}
                     {calPointA && calPointB && calPixelDist > 2 && (
                       <g className="pointer-events-none">
@@ -1446,7 +1754,11 @@ export function ImageDigitizerModal({
                         ? "Kéo chuột trái trên ảnh để khoanh vùng chứa các mảnh rập 2D"
                         : canvasMode === "knife"
                           ? "Kéo chuột trái rạch 1 đường dao ngang khe hở để tách riêng 2 mảnh rập bị dính nhau"
-                          : "Kéo chuột trái nối 2 điểm chuẩn kích thước thực tế trên ảnh"}
+                          : canvasMode === "trace-outer"
+                            ? "Click từng điểm đồ viền ngoài mảnh rập • Click lại điểm đầu (xanh) hoặc nhấp đúp để hoàn tất mảnh"
+                            : canvasMode === "trace-internal"
+                              ? "Click từng điểm đồ đường nội vi (ly ben / cúp ngực / túi) • Nhấp đúp hoặc bấm Xong để lưu vào mảnh"
+                              : "Kéo chuột trái nối 2 điểm chuẩn kích thước thực tế trên ảnh"}
                     </span>
                     <span className="font-mono text-[10px] text-slate-500">
                       {sourceLabel} • {imgSize.w}×{imgSize.h}px

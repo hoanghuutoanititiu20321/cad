@@ -35,7 +35,11 @@ import { getBaggyJeanDefaults } from "@/templates/baggy-jean/schema";
 import { BOMBER_89865_PRESETS } from "@/templates/bomber-jacket/schema";
 import { HAZE026_PRESETS } from "@/templates/colorblock-polo/schema";
 import { E312_PRESETS } from "@/templates/knit-lounge-set/schema";
-import { SIZE_DEFINITIONS } from "@/templates/circle-skirt/grading";
+import {
+  getSizeColor,
+  parseCustomSizeList,
+  SIZE_SYSTEM_PRESETS,
+} from "@/lib/cad/sizeSystems";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -56,12 +60,14 @@ interface ParameterPanelProps {
   schema: TemplateSchema;
   values: ParamValues;
   baseSize: SizeCode;
+  sizeList: SizeCode[];
   userEnv: UserEnvSettings;
   formulas: FormulaItem[];
   warnings: string[];
   onChange: (key: string, value: ParamValue) => void;
   onApplyPreset: (patch: Partial<ParamValues>) => void;
   onBaseSizeChange: (size: SizeCode) => void;
+  onSizeListChange: (sizes: SizeCode[], nextBase?: SizeCode) => void;
   onUserEnvChange: (next: UserEnvSettings) => void;
   onReset: () => void;
   onCollapse?: () => void;
@@ -72,12 +78,14 @@ export function ParameterPanel({
   schema,
   values,
   baseSize,
+  sizeList,
   userEnv,
   formulas,
   warnings,
   onChange,
   onApplyPreset,
   onBaseSizeChange,
+  onSizeListChange,
   onUserEnvChange,
   onReset,
   onCollapse,
@@ -86,6 +94,8 @@ export function ParameterPanel({
   const [convYards, setConvYards] = useState("1.00");
   const [convMeters, setConvMeters] = useState("0.914");
   const [expandedAdvanced, setExpandedAdvanced] = useState<Record<string, boolean>>({});
+  const [customSizeDraft, setCustomSizeDraft] = useState("");
+  const [showCustomSizeBox, setShowCustomSizeBox] = useState(false);
 
   const isImperial = userEnv.unitSystem === "imperial";
 
@@ -432,44 +442,117 @@ export function ParameterPanel({
           )}
         </div>
 
-        {/* Base Size Picker */}
+        {/* Flexible Size System (Chữ / Số / Tự nhập) & Base Size Picker */}
         <div className="rounded-lg border border-[#E2E8F0] bg-slate-50/70 p-2.5 space-y-2">
-          <div className="flex items-center justify-between">
+          <div className="flex items-center justify-between gap-1">
             <span className="text-[11px] font-semibold text-[#0F172A]">
-              Size gốc nhập liệu (Base Size)
+              Hệ Size &amp; Size gốc ({sizeList.length} size)
             </span>
-            <span className="font-mono text-[10px] text-slate-500">
-              {templateId === "baggy-jean"
-                ? "+4cm eo/mông • +2.5cm đùi"
-                : templateId === "bomber-jacket"
-                  ? "+5cm ngực • +2cm vai/dài (AU)"
-                  : templateId === "colorblock-polo"
-                    ? "+5cm ngực • +2.5cm vai • +2cm dài"
-                    : templateId === "knit-lounge-set"
-                      ? "+4cm ngực/mông • +2cm dài (E312)"
-                      : "+4cm eo / +1cm dài"}
-            </span>
+            <button
+              type="button"
+              onClick={() => {
+                setCustomSizeDraft(sizeList.join(", "));
+                setShowCustomSizeBox((v) => !v);
+              }}
+              className={cn(
+                "rounded border px-1.5 py-0.5 text-[10px] font-semibold cursor-pointer transition-colors",
+                showCustomSizeBox
+                  ? "border-[#4F46E5] bg-indigo-50 text-[#4F46E5]"
+                  : "border-[#E2E8F0] bg-white text-slate-600 hover:text-[#4F46E5]"
+              )}
+            >
+              {showCustomSizeBox ? "Đóng tự nhập" : "Tự nhập size"}
+            </button>
           </div>
-          <div className="grid grid-cols-4 gap-1.5">
-            {SIZE_DEFINITIONS.map((sz) => {
-              const active = sz.code === baseSize;
+
+          {/* Quick Presets: Chữ (S–XL, 2XS–6XL) & Số (25–38, Mỹ 0/23, 1–13, Trẻ em 1–18) */}
+          <select
+            aria-label="Chọn hệ size chữ hoặc số"
+            value={
+              SIZE_SYSTEM_PRESETS.find(
+                (p) => p.sizes.join(",") === sizeList.join(",")
+              )?.id ?? "custom"
+            }
+            onChange={(e) => {
+              const preset = SIZE_SYSTEM_PRESETS.find(
+                (p) => p.id === e.target.value
+              );
+              if (preset) {
+                onSizeListChange([...preset.sizes], preset.defaultBase);
+                setShowCustomSizeBox(false);
+              } else {
+                setCustomSizeDraft(sizeList.join(", "));
+                setShowCustomSizeBox(true);
+              }
+            }}
+            className="h-7 w-full rounded-md border border-[#E2E8F0] bg-white px-2 text-[11px] font-semibold text-[#0F172A]"
+          >
+            {SIZE_SYSTEM_PRESETS.map((p) => (
+              <option key={p.id} value={p.id}>
+                {p.label}
+              </option>
+            ))}
+            <option value="custom">Tự nhập danh sách size...</option>
+          </select>
+
+          {showCustomSizeBox && (
+            <div className="rounded-md border border-indigo-200 bg-white p-2 space-y-1.5">
+              <Label className="text-[10px] text-slate-600">
+                Nhập size cách nhau dấu phẩy (chữ hoặc số tùy ý):
+              </Label>
+              <div className="flex gap-1">
+                <Input
+                  value={customSizeDraft}
+                  onChange={(e) => setCustomSizeDraft(e.target.value)}
+                  placeholder="VD: 26, 27, 28, 29, 30, 32"
+                  className="h-7 font-mono text-[11px]"
+                />
+                <Button
+                  size="sm"
+                  onClick={() => {
+                    const parsed = parseCustomSizeList(customSizeDraft);
+                    if (parsed.length > 0) {
+                      onSizeListChange(
+                        parsed,
+                        parsed.includes(baseSize)
+                          ? baseSize
+                          : parsed[Math.floor(parsed.length / 2)]
+                      );
+                    }
+                  }}
+                  className="h-7 px-2.5 text-[10.5px] shrink-0"
+                >
+                  Áp dụng
+                </Button>
+              </div>
+              <p className="text-[9.5px] text-slate-400">
+                VD đầm/áo: 2XS, XS, S, M, L, XL, 2XL • Quần: 26, 28, 30, 32 • Trẻ em: 2, 4, 6, 8, 10
+              </p>
+            </div>
+          )}
+
+          {/* Base Size Buttons */}
+          <div className="flex flex-wrap gap-1">
+            {sizeList.map((code, idx) => {
+              const active = code === baseSize;
+              const col = getSizeColor(code, idx);
               return (
                 <button
-                  key={sz.code}
+                  key={code}
                   type="button"
-                  onClick={() => onBaseSizeChange(sz.code)}
+                  onClick={() => onBaseSizeChange(code)}
                   className={cn(
-                    "flex items-center justify-center gap-1.5 rounded-md border py-1.5 text-xs font-semibold transition-all cursor-pointer",
+                    "flex min-w-[44px] flex-1 items-center justify-center gap-1 rounded-md border px-1.5 py-1 text-[11px] font-semibold transition-all cursor-pointer",
                     active
                       ? "border-[#4F46E5] bg-white text-[#4F46E5] shadow-2xs ring-1 ring-[#4F46E5]/20"
                       : "border-[#E2E8F0] bg-white/70 text-slate-600 hover:bg-white"
                   )}
                 >
                   <span
-                    className="size-2 rounded-full"
-                    style={{ backgroundColor: sz.color }}
+                    className="size-1.5 rounded-full shrink-0"
+                    style={{ backgroundColor: col }}
                   />
-                  {sz.code}
+                  {code}
                 </button>
               );
             })}

@@ -153,11 +153,17 @@ function buildFrontPanel(
   const hemSa = roundMm(p.hemAllowance * 10 * 2); // Clean finished double-turn hem (5/8" x 2 = 31.75 mm)
   const autoSmooth = options?.autoSmooth ?? true;
 
-  const panelRiseMm = roundMm(Math.max(95, (p.frontRise - p.waistbandHeight) * 10));
+  // Lock Outseam Side-Waist elevation to anatomical baseline so adjusting Front Rise ONLY moves the Front Crotch/Fly line
+  // and NEVER shifts the Outseam (Sườn ngoài cố định 0.00 mm khi chỉnh Hạ đáy trước)!
+  const BASE_FRONT_RISE_CM = 24.1;
+  const fixedSideRiseMm = roundMm(
+    Math.max(130, (BASE_FRONT_RISE_CM - p.waistbandHeight) * 10)
+  );
+  const frontRiseDeltaMm = (p.frontRise - BASE_FRONT_RISE_CM) * 10;
   const inseamMm = roundMm(p.inseam * 10);
-  // Proportionally safe Hip & Knee elevations so extreme sliders (e.g. frontRise=18, inseam=58) never fold or kink!
-  const hipY = roundMm(-Math.min(76.2, panelRiseMm * 0.48));
-  const thighY = 25.4; // 1" below crotch line per PP Fit Record
+  // Fixed Hip & Knee elevations on Outseam (zero drift when adjusting Front Rise)
+  const hipY = roundMm(-Math.min(76.2, fixedSideRiseMm * 0.48));
+  const thighY = 25.4; // 1" below reference crotch line per PP Fit Record
   const kneeY = roundMm(Math.min(330.2, inseamMm * 0.42));
 
   // Exact +4.0 cm Back-over-Front Balance (Back - Front = 40.00 mm on Waist, Hip, Thigh, Knee, Hem!)
@@ -172,12 +178,12 @@ function buildFrontPanel(
   const thighInseamX = roundMm(frontThighW * 0.5);
   const cfFlyX = roundMm(thighInseamX - crotchHookMm);
 
-  // Diagonal-exact Front Waist so true Euclidean sew-edge length equals `frontWaistW` to 0.00 mm!
-  const frontWaistDropMm = 8;
-  const frontWaistDx = Math.sqrt(
-    Math.max(400, frontWaistW * frontWaistW - frontWaistDropMm * frontWaistDropMm)
+  // Lock Side-Seam Waist X & Y (completely independent of Front Rise!)
+  const baseWaistDropMm = 8;
+  const baseWaistDx = Math.sqrt(
+    Math.max(400, frontWaistW * frontWaistW - baseWaistDropMm * baseWaistDropMm)
   );
-  const waistSideX = roundMm(cfFlyX - frontWaistDx);
+  const waistSideX = roundMm(cfFlyX - baseWaistDx);
   const hipSideX = roundMm(cfFlyX - frontHipW);
 
   const kneeSideX = roundMm(-frontKneeW * 0.5);
@@ -185,17 +191,28 @@ function buildFrontPanel(
   const hemSideX = roundMm(-frontHemW * 0.5);
   const hemInseamX = roundMm(frontHemW * 0.5);
 
-  // Slight anatomical center-front drop (8 mm) for low-rise contour comfort
-  const yWaistCF = roundMm(-panelRiseMm + frontWaistDropMm);
-  const yWaistSS = roundMm(-panelRiseMm);
-  const yCrotch = 0;
+  // Side Seam Waist stays LOCKED; ONLY Center-Front Waist & Front Crotch depth move with `frontRise`!
+  const yWaistSS = roundMm(-fixedSideRiseMm);
+  const maxWaistSlopeDy = frontWaistW * 0.55;
+  const rawWaistCfY = -fixedSideRiseMm + baseWaistDropMm - frontRiseDeltaMm * 0.62;
+  const yWaistCF = roundMm(
+    Math.max(yWaistSS - maxWaistSlopeDy, Math.min(yWaistSS + maxWaistSlopeDy, rawWaistCfY))
+  );
+  const yCrotch = roundMm(Math.max(-42, Math.min(54, frontRiseDeltaMm * 0.38)));
+
+  // Preserve exact Front Waist sew length (`distance(pWaistSS, pWaistCF) === frontWaistW` to 0.00 mm)
+  const dyFrontWaist = yWaistCF - yWaistSS;
+  const frontWaistDx = Math.sqrt(
+    Math.max(400, frontWaistW * frontWaistW - dyFrontWaist * dyFrontWaist)
+  );
+  const cfWaistTopX = roundMm(waistSideX + frontWaistDx);
 
   // Key Finished Sew Vertices
   const pWaistSS = pt(waistSideX, yWaistSS);
-  const pWaistCF = pt(cfFlyX, yWaistCF);
-  const pFlyCurveStart = pt(cfFlyX, roundMm(hipY + 14));
+  const pWaistCF = pt(cfWaistTopX, yWaistCF);
+  const pFlyCurveStart = pt(cfFlyX, roundMm(Math.min(yCrotch - 26, hipY + 14)));
   const pCrotchPt = pt(thighInseamX, yCrotch);
-  const pThighIn = pt(thighInseamX, thighY);
+  const pThighIn = pt(thighInseamX, Math.max(thighY, yCrotch + 20));
   const pKneeIn = pt(kneeInseamX, kneeY);
   const pHemIn = pt(hemInseamX, inseamMm);
   const pHemMid = pt(0, inseamMm);
@@ -480,14 +497,18 @@ function buildBackPanel(
   const hemSa = roundMm(p.hemAllowance * 10 * 2);
   const autoSmooth = options?.autoSmooth ?? true;
 
-  const fullBackRiseMm = roundMm(
-    Math.max(175, (p.backRise - p.waistbandHeight) * 10)
+  // Lock Back Outseam Side-Waist elevation to baseline so adjusting Back Rise ONLY moves Center-Back / Seat Crotch
+  // and NEVER shifts the Back Outseam (Sườn ngoài cố định 0.00 mm khi chỉnh Hạ đáy sau)!
+  const BASE_BACK_RISE_CM = 38.7;
+  const fixedBackRiseMm = roundMm(
+    Math.max(185, (BASE_BACK_RISE_CM - p.waistbandHeight) * 10)
   );
+  const backRiseDeltaMm = (p.backRise - BASE_BACK_RISE_CM) * 10;
   const yokeCBMm = p.includeBackYoke ? roundMm(p.backYokeCenter * 10) : 0;
   const yokeSSMm = p.includeBackYoke ? roundMm(p.backYokeSide * 10) : 0;
   const inseamMm = roundMm(p.inseam * 10);
 
-  const hipY = roundMm(-Math.min(76.2, fullBackRiseMm * 0.34));
+  const hipY = roundMm(-Math.min(76.2, fixedBackRiseMm * 0.34));
   const thighY = 25.4;
   const kneeY = roundMm(Math.min(330.2, inseamMm * 0.42));
 
@@ -504,14 +525,14 @@ function buildBackPanel(
   // Back seat slant tilts CB inward (~24mm) toward crease for anatomical seat angle
   const seatTiltMm = 24;
   const cbHipX = roundMm(thighInseamX + backHookMm);
-  const cbTopWaistX = roundMm(cbHipX + seatTiltMm);
+  const baseCbTopX = roundMm(cbHipX + seatTiltMm);
 
-  // Diagonal-exact Back Waist so true Euclidean sew-edge length equals `backWaistW` to 0.00 mm!
-  const backWaistDropMm = 24;
-  const backWaistDx = Math.sqrt(
-    Math.max(600, backWaistW * backWaistW - backWaistDropMm * backWaistDropMm)
+  // Lock Side-Seam Waist X & Y (completely independent of Back Rise!)
+  const baseBackWaistDropMm = 24;
+  const baseBackWaistDx = Math.sqrt(
+    Math.max(600, backWaistW * backWaistW - baseBackWaistDropMm * baseBackWaistDropMm)
   );
-  const ssTopWaistX = roundMm(cbTopWaistX + backWaistDx);
+  const ssTopWaistX = roundMm(baseCbTopX + baseBackWaistDx);
   const ssHipX = roundMm(cbHipX + backHipW);
 
   const kneeInseamX = roundMm(originX - backKneeW * 0.5);
@@ -519,15 +540,29 @@ function buildBackPanel(
   const hemInseamX = roundMm(originX - backHemW * 0.5);
   const hemSideX = roundMm(originX + backHemW * 0.5);
 
+  // Side Seam Waist stays LOCKED; ONLY Center-Back Waist & Back Seat Crotch move with `backRise`!
+  const yTopWaistSS = roundMm(-fixedBackRiseMm + baseBackWaistDropMm);
+  const maxBackSlopeDy = backWaistW * 0.56;
+  const rawCbY = -fixedBackRiseMm - backRiseDeltaMm * 0.62;
+  const yTopWaistCB = roundMm(
+    Math.max(yTopWaistSS - maxBackSlopeDy, Math.min(yTopWaistSS + maxBackSlopeDy, rawCbY))
+  );
+  const dyBackWaist = yTopWaistCB - yTopWaistSS;
+  const backWaistDx = Math.sqrt(
+    Math.max(600, backWaistW * backWaistW - dyBackWaist * dyBackWaist)
+  );
+  const cbTopWaistX = roundMm(ssTopWaistX - backWaistDx);
+  const yCrotchBack = roundMm(8 + Math.max(-42, Math.min(54, backRiseDeltaMm * 0.38)));
+
   // Full Back Waist Top coordinates (before optional Back Yoke separation)
-  const topWaistCB = pt(cbTopWaistX, roundMm(-fullBackRiseMm));
-  const topWaistSS = pt(ssTopWaistX, roundMm(-fullBackRiseMm + backWaistDropMm));
+  const topWaistCB = pt(cbTopWaistX, yTopWaistCB);
+  const topWaistSS = pt(ssTopWaistX, yTopWaistSS);
   const waistSewLenMm = distance2D(topWaistCB, topWaistSS);
 
   // Active top edge of Back Panel (Full Waist when yoke hidden, or Yoke Seam when yoke enabled)
   const yokeSeamCB = p.includeBackYoke
     ? pt(
-        roundMm(cbTopWaistX - seatTiltMm * (yokeCBMm / fullBackRiseMm)),
+        roundMm(cbTopWaistX - seatTiltMm * (yokeCBMm / Math.max(120, Math.abs(yTopWaistCB)))),
         roundMm(topWaistCB.y + yokeCBMm)
       )
     : topWaistCB;
@@ -535,8 +570,8 @@ function buildBackPanel(
     ? pt(roundMm(ssTopWaistX + 4), roundMm(topWaistSS.y + yokeSSMm))
     : topWaistSS;
 
-  // Back Crotch Point drops ~8mm below horizontal crotch line for ease
-  const pCrotchBack = pt(thighInseamX, 8);
+  // Back Crotch Point moves smoothly with Back Rise delta while Outseam stays locked
+  const pCrotchBack = pt(thighInseamX, yCrotchBack);
   const pKneeIn = pt(kneeInseamX, kneeY);
   const pHemIn = pt(hemInseamX, inseamMm);
   const pHemMid = pt(originX, inseamMm);
@@ -544,7 +579,7 @@ function buildBackPanel(
   const pKneeSS = pt(kneeSideX, kneeY);
   const pThighSS = pt(thighSideX, thighY);
   const pHipSS = pt(ssHipX, hipY);
-  const pCbHip = pt(cbHipX, hipY);
+  const pCbHip = pt(cbHipX, Math.min(yCrotchBack - 32, hipY));
 
   // Tangent-continuous Back Seat Curve (horizontal at crotch -> C1-smooth into CB hip-to-waist line)
   const seatDx = yokeSeamCB.x - pCbHip.x;
@@ -554,7 +589,7 @@ function buildBackPanel(
   const seatUy = seatDy / seatLen;
   const seatHandle = Math.min(54, seatLen * 0.45);
   const c1Seat = pt(roundMm(pCbHip.x - seatUx * seatHandle), roundMm(pCbHip.y - seatUy * seatHandle));
-  const c2Seat = pt(roundMm(thighInseamX + backHookMm * 0.46), 8);
+  const c2Seat = pt(roundMm(thighInseamX + backHookMm * 0.46), yCrotchBack);
 
   // Smooth C1 Side Seam & Back Inner Seam (ZERO kinks at hip/thigh/inner knee even at extreme sliders!)
   const backSidePts = [yokeSeamSS, pHipSS, pThighSS, pKneeSS, pHemSS];

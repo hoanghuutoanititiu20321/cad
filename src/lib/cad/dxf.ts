@@ -60,12 +60,16 @@ export const AAMA_DXF_LAYERS = {
   ANNOTATION: "15",
 } as const;
 
-const SIZE_ACI_COLORS: Record<SizeCode, number> = {
+const SIZE_ACI_COLORS: Record<string, number> = {
   S: 3, // Green
   M: 5, // Blue
   L: 30, // Orange
   XL: 1, // Red
 };
+const FALLBACK_ACI_PALETTE = [3, 5, 30, 1, 6, 4, 2, 40, 140, 210];
+function getSizeAciColor(size: SizeCode, idx = 0): number {
+  return SIZE_ACI_COLORS[size] ?? FALLBACK_ACI_PALETTE[Math.abs(idx) % FALLBACK_ACI_PALETTE.length];
+}
 
 /**
  * Fixed vertex count for arc discretization so every graded size (S, M, L, XL)
@@ -414,7 +418,7 @@ function buildPieceBlock(
 
   let count = 0;
   const unitScale = unit === "cm" ? 0.1 : 1;
-  const sizeColor = isMultiSize ? SIZE_ACI_COLORS[size] : 7;
+  const sizeColor = isMultiSize ? getSizeAciColor(size, 0) : 7;
 
   // 1. Cut Paths + Exact-Match Layer 2 Grade/Turn Points on Cut Boundary:
   //    - Primary outer perimeter -> Layer 1 (ONLY ONE closed POLYLINE on Layer 1!)

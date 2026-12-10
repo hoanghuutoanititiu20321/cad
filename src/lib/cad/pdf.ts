@@ -47,12 +47,24 @@ export interface PdfExportResult {
   gridInfo?: { cols: number; rows: number; printedTiles: number };
 }
 
-const SIZE_PDF_COLORS: Record<SizeCode, RGB> = {
+const SIZE_PDF_COLORS: Record<string, RGB> = {
   S: rgb(0.02, 0.59, 0.41), // Emerald #059669
   M: rgb(0.31, 0.27, 0.9), // Royal Indigo #4F46E5
   L: rgb(0.85, 0.47, 0.02), // Amber #D97706
   XL: rgb(0.88, 0.11, 0.28), // Rose #E11D48
 };
+const FALLBACK_PDF_COLORS: RGB[] = [
+  rgb(0.02, 0.59, 0.41),
+  rgb(0.31, 0.27, 0.9),
+  rgb(0.85, 0.47, 0.02),
+  rgb(0.88, 0.11, 0.28),
+  rgb(0.49, 0.23, 0.93),
+  rgb(0.01, 0.52, 0.78),
+  rgb(0.92, 0.35, 0.05),
+];
+function getSizePdfColor(size: SizeCode, idx = 0): RGB {
+  return SIZE_PDF_COLORS[size] ?? FALLBACK_PDF_COLORS[Math.abs(idx) % FALLBACK_PDF_COLORS.length];
+}
 
 const COLOR_SLATE = rgb(0.06, 0.09, 0.16);
 const COLOR_MUTED = rgb(0.39, 0.45, 0.55);
@@ -169,7 +181,7 @@ function drawPieceOnPage(
   font: PDFFont,
   fontBold: PDFFont
 ) {
-  const color = isMultiSize ? SIZE_PDF_COLORS[size] : COLOR_SLATE;
+  const color = isMultiSize ? getSizePdfColor(size, 0) : COLOR_SLATE;
   const cutThickness = (isPrimary ? 1.35 : 0.95) * Math.max(0.55, scaleFactor);
   const sewThickness = (isPrimary ? 0.85 : 0.65) * Math.max(0.5, scaleFactor);
 
@@ -456,7 +468,7 @@ export async function generatePatternPdfA0(
   // Size color legend
   let legendX = 24 * MM_TO_PT;
   for (const e of entries) {
-    const col = isMultiSize ? SIZE_PDF_COLORS[e.size] : COLOR_SLATE;
+    const col = isMultiSize ? getSizePdfColor(e.size, grading.sizes.indexOf(e.size)) : COLOR_SLATE;
     page.drawRectangle({
       x: legendX,
       y: topY - 32,

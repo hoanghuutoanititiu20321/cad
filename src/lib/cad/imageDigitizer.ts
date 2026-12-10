@@ -68,6 +68,14 @@ export interface DigitizeOptions {
   smoothCurves: boolean;
   /** Invert foreground/background polarity if needed */
   invertMask: boolean;
+  /** Pre-process blurry/low-res source photos with Unsharp Mask + contrast boost */
+  enhanceImage?: boolean;
+  /** Sharpening strength (0.5 .. 2.5, default 1.2) when enhanceImage is enabled */
+  sharpenStrength?: number;
+  /** Automatically extract internal dart / princess / pocket lines inside each piece */
+  extractInternalLines?: boolean;
+  /** Trim thin 1-2px dimension arrow/text spurs protruding from piece borders */
+  cleanSpurs?: boolean;
   /** Optional user-drawn knife cut lines to slice touching pieces cleanly apart */
   knifeCuts?: KnifeCutLine[];
 }
@@ -80,6 +88,10 @@ export const DEFAULT_DIGITIZE_OPTIONS: DigitizeOptions = {
   simplifyPx: 1.5,
   smoothCurves: true,
   invertMask: false,
+  enhanceImage: false,
+  sharpenStrength: 1.2,
+  extractInternalLines: true,
+  cleanSpurs: true,
   knifeCuts: [],
 };
 
@@ -89,6 +101,8 @@ export interface ExtractedRawPiece {
   name: string;
   /** Simplified closed vertices in FULL IMAGE PIXEL coordinates (0..imgW, 0..imgH) */
   polygonPx: Point2D[];
+  /** Internal construction lines (darts, princess seams, fold lines, pockets) in FULL IMAGE PIXEL coords */
+  internalPathsPx?: Point2D[][];
   /** Vertex indices classified as sharp structural corners (< 135 deg) */
   cornerIndices: number[];
   bboxPx: {
@@ -105,6 +119,8 @@ export interface ExtractedRawPiece {
   cutQuantity: number;
   materialCode: FabricMaterialCode;
   unfoldEdge: "none" | "left" | "right";
+  /** True when manually traced by user using the Trace (Đồ lại) tool */
+  isManualTraced?: boolean;
 }
 
 export interface DigitizerBuildConfig {
@@ -665,13 +681,252 @@ function detectCornerIndices(poly: Point2D[], sharpDeg = 148): number[] {
 }
 
 /**
+ * Pre-process blurry / low-res pattern photos (e.g. Zalo screenshots, phone photos):
+ * Applies 3x3 Unsharp Mask sharpening + mild contrast stretch so faint pencil/CAD lines become crisp!
+ */
+export function enhancePatternImageData(
+  src: ImageData,
+  strength = 1.2
+): ImageData {
+  const { width: w, height: h, data } = src;
+  const out = new Uint8ClampedArray(data.length);
+  const s = Math.max(0.2, Math.min(3.0, strength));
+
+  let lumLo = 255;
+  let lumHi = 0;
+  for (let i = 0; i < data.length; i += 16) {
+    const l = (data[i] + data[i + 1] + data[i + 2]) / 3;
+    if (l < lumLo) lumLo = l;
+    if (l > lumHi) lumHi = l;
+  }
+  const lo = Math.min(80, lumLo + 6);
+  const hi = Math.max(lo + 40, Math.min(250, lumHi - 4));
+  const invRange = 255 / Math.max(1, hi - lo);
+
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const idx = (y * w + x) * 4;
+      if (x === 0 || y === 0 || x === w - 1 || y === h - 1) {
+        out[idx] = data[idx];
+        out[idx + 1] = data[idx + 1];
+        out[idx + 2] = data[idx + 2];
+        out[idx + 3] = 255;
+        continue;
+      }
+
+      for (let c = 0; c < 3; c++) {
+        const center = data[idx + c];
+        const blur =
+          (data[((y - 1) * w + (x - 1)) * 4 + c] +
+            data[((y - 1) * w + x) * 4 + c] * 2 +
+            data[((y - 1) * w + (x + 1)) * 4 + c] +
+            data[(y * w + (x - 1)) * 4 + c] * 2 +
+            center * 4 +
+            data[(y * w + (x + 1)) * 4 + c] * 2 +
+            data[((y + 1) * w + (x - 1)) * 4 + c] +
+            data[((y + 1) * w + x) * 4 + c] * 2 +
+            data[((y + 1) * w + (x + 1)) * 4 + c]) /
+          16;
+
+        const sharp = center + s * (center - blur);
+        const stretched = (sharp - lo) * invRange;
+        out[idx + c] = Math.max(0, Math.min(255, Math.round(stretched)));
+      }
+      out[idx + 3] = 255;
+    }
+  }
+
+  return new ImageData(out, w, h);
+}
+
+/**
+ * Extract clean internal construction lines (darts/ly ben, princess seams, pocket openings, fold lines)
+ * strictly inside an extracted pattern piece's interior (immune to outer borders & colored piece fills!).
+ */
+function extractInternalPolylinesForComp(
+  fullData: Uint8ClampedArray,
+  fullW: number,
+  rx0: number,
+  ry0: number,
+  labels: Int32Array,
+  rw: number,
+  rh: number,
+  comp: { label: number; minX: number; minY: number; maxX: number; maxY: number },
+  simplifyPx: number
+): Point2D[][] {
+  const bw = comp.maxX - comp.minX + 1;
+  const bh = comp.maxY - comp.minY + 1;
+  if (bw < 24 || bh < 24) return [];
+
+  const localMask = new Uint8Array(bw * bh);
+  const interiorLums: number[] = [];
+
+  for (let ly = 0; ly < bh; ly++) {
+    const ry = comp.minY + ly;
+    for (let lx = 0; lx < bw; lx++) {
+      const rx = comp.minX + lx;
+      if (labels[ry * rw + rx] === comp.label) {
+        localMask[ly * bw + lx] = 1;
+      }
+    }
+  }
+
+  // Erode inward by 7px so outer perimeter border strokes are strictly excluded
+  const safeInterior = erodeMask(localMask, bw, bh, 7);
+  for (let ly = 0; ly < bh; ly += 2) {
+    const gy = ry0 + comp.minY + ly;
+    for (let lx = 0; lx < bw; lx += 2) {
+      if (!safeInterior[ly * bw + lx]) continue;
+      const gx = rx0 + comp.minX + lx;
+      const idx = (gy * fullW + gx) * 4;
+      interiorLums.push((fullData[idx] + fullData[idx + 1] + fullData[idx + 2]) / 3);
+    }
+  }
+  if (interiorLums.length < 30) return [];
+
+  const medLum = medianNumber(interiorLums);
+  const darkThresh = Math.max(25, medLum - 28);
+
+  const inkMask = new Uint8Array(bw * bh);
+  for (let ly = 0; ly < bh; ly++) {
+    const gy = ry0 + comp.minY + ly;
+    for (let lx = 0; lx < bw; lx++) {
+      if (!safeInterior[ly * bw + lx]) continue;
+      const gx = rx0 + comp.minX + lx;
+      const idx = (gy * fullW + gx) * 4;
+      const lum = (fullData[idx] + fullData[idx + 1] + fullData[idx + 2]) / 3;
+      if (lum < darkThresh) {
+        inkMask[ly * bw + lx] = 1;
+      }
+    }
+  }
+
+  const visited = new Uint8Array(bw * bh);
+  const minLineSpan = Math.max(18, Math.min(bw, bh) * 0.16);
+  const polylines: Point2D[][] = [];
+  const bfsQueue = new Int32Array(bw * bh);
+  const bfsDist = new Int32Array(bw * bh);
+  const bfsParent = new Int32Array(bw * bh);
+  const eps = Math.max(1.8, simplifyPx * 1.15);
+  const epsSq = eps * eps;
+
+  for (let sy = 0; sy < bh; sy++) {
+    for (let sx = 0; sx < bw; sx++) {
+      const start = sy * bw + sx;
+      if (!inkMask[start] || visited[start]) continue;
+
+      const pixels: number[] = [];
+      let qh = 0;
+      let qt = 0;
+      visited[start] = 1;
+      bfsQueue[qt++] = start;
+      let minLx = sx;
+      let maxLx = sx;
+      let minLy = sy;
+      let maxLy = sy;
+
+      while (qh < qt) {
+        const cur = bfsQueue[qh++];
+        pixels.push(cur);
+        const cx = cur % bw;
+        const cy = (cur - cx) / bw;
+        if (cx < minLx) minLx = cx;
+        if (cx > maxLx) maxLx = cx;
+        if (cy < minLy) minLy = cy;
+        if (cy > maxLy) maxLy = cy;
+
+        for (let oy = -1; oy <= 1; oy++) {
+          for (let ox = -1; ox <= 1; ox++) {
+            if (ox === 0 && oy === 0) continue;
+            const nx = cx + ox;
+            const ny = cy + oy;
+            if (nx < 0 || ny < 0 || nx >= bw || ny >= bh) continue;
+            const nIdx = ny * bw + nx;
+            if (inkMask[nIdx] && !visited[nIdx]) {
+              visited[nIdx] = 1;
+              bfsQueue[qt++] = nIdx;
+            }
+          }
+        }
+      }
+
+      const spanW = maxLx - minLx + 1;
+      const spanH = maxLy - minLy + 1;
+      const diagSpan = Math.hypot(spanW, spanH);
+      if (diagSpan < minLineSpan || pixels.length < 14) continue;
+      const density = pixels.length / Math.max(1, spanW * spanH);
+      if (density > 0.62 && Math.min(spanW, spanH) > 8) continue;
+
+      const runBfs = (srcIdx: number): number => {
+        for (const px of pixels) {
+          bfsDist[px] = -1;
+          bfsParent[px] = -1;
+        }
+        let h2 = 0;
+        let t2 = 0;
+        bfsDist[srcIdx] = 0;
+        bfsQueue[t2++] = srcIdx;
+        let farthest = srcIdx;
+        while (h2 < t2) {
+          const cur = bfsQueue[h2++];
+          farthest = cur;
+          const cx = cur % bw;
+          const cy = (cur - cx) / bw;
+          for (let oy = -1; oy <= 1; oy++) {
+            for (let ox = -1; ox <= 1; ox++) {
+              if (ox === 0 && oy === 0) continue;
+              const nx = cx + ox;
+              const ny = cy + oy;
+              if (nx < 0 || ny < 0 || nx >= bw || ny >= bh) continue;
+              const nIdx = ny * bw + nx;
+              if (inkMask[nIdx] && bfsDist[nIdx] === -1) {
+                bfsDist[nIdx] = bfsDist[cur] + 1;
+                bfsParent[nIdx] = cur;
+                bfsQueue[t2++] = nIdx;
+              }
+            }
+          }
+        }
+        return farthest;
+      };
+
+      const endA = runBfs(pixels[0]);
+      const endB = runBfs(endA);
+      const chain: Point2D[] = [];
+      let trace = endB;
+      while (trace !== -1) {
+        const cx = trace % bw;
+        const cy = (trace - cx) / bw;
+        chain.push({
+          x: roundCm(rx0 + comp.minX + cx, 2),
+          y: roundCm(ry0 + comp.minY + cy, 2),
+        });
+        trace = bfsParent[trace];
+      }
+
+      if (chain.length >= 6) {
+        const simplified = rdpOpen(chain, epsSq);
+        if (simplified.length >= 2) {
+          polylines.push(simplified);
+        }
+      }
+    }
+  }
+
+  return polylines.slice(0, 12);
+}
+
+/**
  * Extract all individual 2D pattern pieces inside `roi` from an ImageData buffer!
  */
 export function extractPiecesFromImageData(
-  imageData: ImageData,
+  sourceImageData: ImageData,
   roi: NormalizedRect,
   options: DigitizeOptions = DEFAULT_DIGITIZE_OPTIONS
 ): ExtractedRawPiece[] {
+  const imageData = options.enhanceImage
+    ? enhancePatternImageData(sourceImageData, options.sharpenStrength ?? 1.2)
+    : sourceImageData;
   const { width: fullW, height: fullH, data } = imageData;
   const rx0 = Math.max(0, Math.min(fullW - 4, Math.round(roi.x * fullW)));
   const ry0 = Math.max(0, Math.min(fullH - 4, Math.round(roi.y * fullH)));
@@ -761,12 +1016,22 @@ export function extractPiecesFromImageData(
     }
   }
 
-  const solid = new Uint8Array(rw * rh);
+  const solidRaw = new Uint8Array(rw * rh);
   for (let y = 0; y < rh; y++) {
     for (let x = 0; x < rw; x++) {
-      solid[y * rw + x] = extBg[(y + 1) * pw + (x + 1)] ? 0 : 1;
+      solidRaw[y * rw + x] = extBg[(y + 1) * pw + (x + 1)] ? 0 : 1;
     }
   }
+  const solid = options.cleanSpurs
+    ? (() => {
+        const opened = dilateMask(erodeMask(solidRaw, rw, rh, 1), rw, rh, 1);
+        const out = new Uint8Array(rw * rh);
+        for (let i = 0; i < rw * rh; i++) {
+          out[i] = solidRaw[i] && opened[i] ? 1 : 0;
+        }
+        return out;
+      })()
+    : solidRaw;
 
   // 4B. Rasterize user-drawn Knife Split barrier lines cleanly into `solid` (3px barrier splits touching pieces!)
   if (options.knifeCuts && options.knifeCuts.length > 0) {
@@ -997,11 +1262,27 @@ export function extractPiecesFromImageData(
           ? `Thân quần / Dài #${idx + 1}`
           : `Mảnh rập #${idx + 1}`;
 
+    const internalPathsPx =
+      options.extractInternalLines !== false
+        ? extractInternalPolylinesForComp(
+            data,
+            fullW,
+            rx0,
+            ry0,
+            labels,
+            rw,
+            rh,
+            comp,
+            options.simplifyPx
+          )
+        : [];
+
     results.push({
       id: `img-piece-${idx + 1}`,
       code: `P-${String(idx + 1).padStart(2, "0")}`,
       name: defaultName,
       polygonPx: fullPoly,
+      internalPathsPx,
       cornerIndices: corners,
       bboxPx: bbox,
       pixelArea: comp.area,
@@ -1236,6 +1517,7 @@ export function buildDigitizedGradingResult(
   interface PreparedPiece {
     raw: ExtractedRawPiece;
     basePolyMm: Point2D[];
+    baseInternalsMm: Point2D[][];
     /** Corner vertex indices frozen ONCE from Base Size so S, M, L, XL NEVER diverge in smoothness! */
     baseCornerIndices: number[];
     centroidMm: Point2D;
@@ -1249,14 +1531,25 @@ export function buildDigitizedGradingResult(
     let polyMm = raw.polygonPx.map((p) =>
       pt((p.x - rawB.minX) * mmPerPx, (p.y - rawB.minY) * mmPerPx)
     );
+    const internalsLocalMm = (raw.internalPathsPx ?? [])
+      .filter((line) => line.length >= 2)
+      .map((line) =>
+        line.map((p) =>
+          pt((p.x - rawB.minX) * mmPerPx, (p.y - rawB.minY) * mmPerPx)
+        )
+      );
     if (raw.unfoldEdge !== "none") {
       polyMm = unfoldPolygonHorizontal(polyMm, raw.unfoldEdge);
     }
     const localB = computeBoundingBoxFromPoints(polyMm);
     polyMm = polyMm.map((q) => pt(q.x - localB.minX, q.y - localB.minY));
+    const shiftedInternals = internalsLocalMm.map((line) =>
+      line.map((q) => pt(q.x - localB.minX, q.y - localB.minY))
+    );
     return {
       raw,
       polyMm,
+      internalsMm: shiftedInternals,
       w: Math.max(10, localB.width),
       h: Math.max(10, localB.height),
     };
@@ -1281,6 +1574,9 @@ export function buildDigitizedGradingResult(
       rowMaxH = 0;
     }
     const placedPoly = item.polyMm.map((q) => pt(q.x + cursorX, q.y + cursorY));
+    const placedInternals = item.internalsMm.map((line) =>
+      line.map((q) => pt(q.x + cursorX, q.y + cursorY))
+    );
     const bbox = computeBoundingBoxFromPoints(placedPoly);
     const centroidMm = pt(
       (bbox.minX + bbox.maxX) / 2,
@@ -1289,6 +1585,7 @@ export function buildDigitizedGradingResult(
     prepared.push({
       raw: item.raw,
       basePolyMm: placedPoly,
+      baseInternalsMm: placedInternals,
       baseCornerIndices: detectCornerIndices(placedPoly, 148),
       centroidMm,
       widthMm: item.w,
@@ -1394,6 +1691,27 @@ export function buildDigitizedGradingResult(
         P: "self",
       };
 
+      const internalPaths: VectorPath[] = prep.baseInternalsMm
+        .filter((line) => line.length >= 2)
+        .map((line, lIdx) => {
+          const gradedLine = line.map((v) =>
+            pt(
+              prep.centroidMm.x + (v.x - prep.centroidMm.x) * scaleX,
+              prep.centroidMm.y + (v.y - prep.centroidMm.y) * scaleY
+            )
+          );
+          return {
+            id: `${prep.raw.id}-int-${lIdx + 1}`,
+            kind: "internal" as const,
+            closed: false,
+            label: `Đường nội vi #${lIdx + 1}`,
+            segments: [
+              { type: "M" as const, to: gradedLine[0] },
+              ...gradedLine.slice(1).map((to) => ({ type: "L" as const, to })),
+            ],
+          };
+        });
+
       const g = fixedGrainlines[prep.raw.id];
 
       return {
@@ -1415,7 +1733,7 @@ export function buildDigitizedGradingResult(
                 : "Vải phối (P)",
         sewPaths: [sewPath],
         cutPaths: [cutPath],
-        internalPaths: [],
+        internalPaths,
         notches,
         grainline: {
           start: g.start,

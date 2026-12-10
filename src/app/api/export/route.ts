@@ -41,25 +41,35 @@ export async function POST(request: Request) {
       ...(body.params ?? {}),
     };
 
-    const baseSize: SizeCode = VALID_SIZES.includes(body.baseSize as SizeCode)
-      ? (body.baseSize as SizeCode)
-      : "M";
+    const isCustom =
+      Boolean(body.customGrading) &&
+      Array.isArray(body.customGrading?.entries) &&
+      body.customGrading.entries.length > 0;
 
+    const baseSize: SizeCode =
+      typeof body.baseSize === "string" && body.baseSize.trim().length > 0
+        ? body.baseSize.trim()
+        : "M";
+
+    const grading: NestedGradingResult = isCustom
+      ? (body.customGrading as NestedGradingResult)
+      : template.generateGrading(
+          params,
+          VALID_SIZES.includes(baseSize) ? baseSize : "M",
+          body.gradingOverrides
+        );
+
+    const availableSizes = grading.sizes;
     const requestedSizes = Array.isArray(body.sizes)
-      ? body.sizes.filter((s): s is SizeCode => VALID_SIZES.includes(s))
-      : [baseSize];
+      ? body.sizes.filter((s): s is SizeCode => availableSizes.includes(s))
+      : [grading.baseSize];
     const sizes: SizeCode[] =
-      requestedSizes.length > 0 ? requestedSizes : [baseSize];
+      requestedSizes.length > 0 ? requestedSizes : [grading.baseSize];
 
     const format: ExportFormat = body.format ?? "dxf";
     const unit: DxfUnit = body.unit === "cm" ? "cm" : "mm";
     const includeSeamLines = body.includeSeamLines ?? true;
     const includeMarkings = body.includeMarkings ?? true;
-
-    const grading: NestedGradingResult =
-      body.customGrading && Array.isArray(body.customGrading.entries) && body.customGrading.entries.length > 0
-        ? body.customGrading
-        : template.generateGrading(params, baseSize, body.gradingOverrides);
     const exportBaseName = body.customTemplateName ?? template.name;
     const templateLabel = body.customTemplateName
       ? body.customTemplateName

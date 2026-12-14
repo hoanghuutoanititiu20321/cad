@@ -250,7 +250,7 @@ export function generatePatternPlt(
   cmds.push("SI0.25,0.40;");
   cmds.push(`PU${u(calX + 60)},${u(calY + 20)};`);
   cmds.push(
-    `LB${toHpglAscii(`PATTERNCAD PRO 1:1 HPGL | ${options.templateName ?? "PATTERN"} | SIZES: ${entries.map((e) => e.size).join(",")} | CAL 50x50MM`)}${ETX};`
+    `LB${toHpglAscii(`FORMCAD.VN 1:1 HPGL | ${options.templateName ?? "PATTERN"} | SIZES: ${entries.map((e) => e.size).join(",")} | CAL 50x50MM`)}${ETX};`
   );
   cmds.push("PU;");
 

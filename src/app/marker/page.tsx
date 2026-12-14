@@ -3,7 +3,7 @@ import type { Metadata } from "next";
 import { MarkerWorkspace } from "@/components/studio/MarkerWorkspace";
 
 export const metadata: Metadata = {
-  title: "Giác Sơ Đồ Tự Động (Marker Making) — PatternCAD Pro",
+  title: "Giác Sơ Đồ Tự Động (Marker Making) — FormCAD",
   description:
     "Trang giác sơ đồ vải toàn màn hình chuẩn Gerber AccuMark: khổ vải tùy chọn, hệ size chữ/số linh hoạt, chia nhiều bàn giác theo đơn PO & xuất .PLT/.DXF/PDF 1:1.",
 };

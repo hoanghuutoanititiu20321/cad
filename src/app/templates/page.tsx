@@ -11,6 +11,8 @@ import {
   User,
 } from "lucide-react";
 import { Logo } from "@/components/brand/Logo";
+import { UpgradeTriggerButton } from "@/components/auth/UpgradeTriggerButton";
+import { UserNavMenu } from "@/components/auth/UserNavMenu";
 import { TemplateThumbnail } from "@/components/templates/TemplateThumbnail";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -18,72 +20,74 @@ import { TEMPLATE_CATALOG } from "@/templates/registry";
 import { cn } from "@/lib/utils";
 
 export const metadata: Metadata = {
-  title: "Thư viện phom mẫu & Bảng giá (Templates & Pricing) — PatternCAD Pro",
+  title: "Thư viện phom mẫu & Gói dịch vụ — FormCAD",
   description:
-    "Khám phá thư viện mẫu rập tham số chuẩn công nghiệp và các gói SaaS dành cho cá nhân, thợ rập chuyên nghiệp và xưởng sản xuất may mặc.",
+    "Khám phá thư viện mẫu rập tham số chuẩn công nghiệp và các gói quyền lợi thành viên FormCAD dành cho cá nhân, thợ rập chuyên nghiệp và xưởng may.",
 };
 
-const SAAS_PLANS = [
+const SERVICE_TIERS = [
   {
     id: "free",
-    name: "Miễn phí",
-    englishName: "Starter / Free",
-    price: "0đ",
-    period: "/ tháng",
+    name: "Gói Cơ bản",
+    englishName: "Starter / Miễn phí",
+    tierLabel: "Trải nghiệm miễn phí",
     description:
-      "Dành cho sinh viên thiết kế thời trang và thợ may muốn trải nghiệm dựng rập tham số.",
+      "Dành cho sinh viên thiết kế thời trang và thợ may muốn trải nghiệm dựng rập tham số 2D/3D trực tiếp.",
     badge: null,
     highlighted: false,
     icon: User,
-    ctaLabel: "Bắt đầu miễn phí",
+    actionType: "link" as const,
+    ctaLabel: "Bắt đầu trải nghiệm",
     ctaHref: "/studio",
     features: [
-      "Truy cập mẫu Chân váy xòe (90° – 360°)",
-      "Dựng rập vector 2D & công thức Realtime",
-      "Xuất file in thử nghiệm PDF A4 ghép trang",
-      "Chế độ xem nhảy size S – M – L – XL",
+      "Trải nghiệm toàn bộ thư viện phom mẫu trên Studio CAD",
+      "Dựng rập vector 2D & mô phỏng mặc thử 3D Realtime",
+      "Xem nhảy size lồng nhau & bảng thông số tự động",
+      "Lưu trữ tối đa 2 bản rập mẫu trên tài khoản Cloud",
     ],
   },
   {
     id: "pro",
-    name: "Pro Thợ Rập",
+    name: "Gói Chuyên nghiệp (Pro)",
     englishName: "Patternmaker Pro",
-    price: "490.000đ",
-    period: "/ tháng",
+    tierLabel: "Kích hoạt theo tài khoản",
     description:
-      "Giải pháp toàn diện cho thợ rập freelance, thương hiệu local brand và studio thiết kế.",
+      "Giải pháp sản xuất toàn diện cho thợ rập freelance, thương hiệu local brand và studio thiết kế.",
     badge: "Phổ biến nhất",
     highlighted: true,
     icon: DraftingCompass,
-    ctaLabel: "Dùng thử Studio Pro",
+    actionType: "upgrade" as const,
+    ctaLabel: "Liên hệ để nâng cấp gói",
     ctaHref: "/studio",
+    featureLabel: "Gói Chuyên nghiệp (Pro)",
     features: [
-      "Mở khóa toàn bộ Thư viện phom mẫu",
-      "Xuất DXF chuẩn AAMA (Layer 1, 4, 7, 8, 11)",
-      "Tương thích Gerber AccuMark, Optitex, CLO3D",
-      "Xuất PDF A0 máy vẽ sơ đồ & gói Tech Pack .ZIP",
-      "Xuất lồng nhiều size (S – XL) tỷ lệ 1:1 (mm/cm)",
+      "Xuất file sản xuất AAMA .DXF, HPGL .PLT, PDF A0/A4 1:1 & Tech Pack .ZIP",
+      "Tương thích Gerber AccuMark, Optitex, Lectra, CLO3D & máy vẽ sơ đồ",
+      "Mở khóa Phóng ảnh số hóa 2D & Kiểm rập QC theo thông số khách",
+      "Giác sơ đồ cắt toàn màn hình (/marker) đa bàn giác theo đơn PO",
+      "Lưu trữ lên đến 100 bản rập & bảng nhảy size trên Cloud",
     ],
   },
   {
-    id: "factory",
-    name: "Xưởng Sản Xuất",
-    englishName: "Factory / Enterprise",
-    price: "1.490.000đ",
-    period: "/ tháng",
+    id: "studio",
+    name: "Gói Xưởng / Đội ngũ (Studio)",
+    englishName: "Workshop / Enterprise",
+    tierLabel: "Triển khai theo quy mô xưởng",
     description:
-      "Thiết kế cho phòng kỹ thuật xưởng may công nghiệp cần đồng bộ bảng size và quy trình cắt.",
-    badge: "Đa tài khoản",
+      "Thiết kế cho phòng kỹ thuật xưởng may công nghiệp cần đồng bộ nhiều máy và hỗ trợ mẫu riêng.",
+    badge: "Đa thiết bị",
     highlighted: false,
     icon: Building2,
-    ctaLabel: "Liên hệ triển khai xưởng",
+    actionType: "upgrade" as const,
+    ctaLabel: "Liên hệ tư vấn triển khai",
     ctaHref: "/studio",
+    featureLabel: "Gói Xưởng / Đội ngũ (Studio)",
     features: [
-      "Bao gồm toàn bộ tính năng Pro Thợ Rập",
-      "Tối đa 10 tài khoản kỹ thuật viên (Team)",
-      "Tùy biến bảng thông số & bước nhảy size riêng",
-      "API xuất DXF / Tech Pack tích hợp ERP xưởng",
-      "Hỗ trợ thiết kế Template riêng theo mã hàng",
+      "Bao gồm toàn bộ tính năng của Gói Chuyên nghiệp (Pro)",
+      "Hỗ trợ đăng nhập đồng thời nhiều thiết bị theo nhu cầu xưởng",
+      "Lưu trữ thư viện rập Cloud lên đến 500 mã hàng",
+      "Tùy biến bảng thông số & hệ size riêng của doanh nghiệp",
+      "Ưu tiên hỗ trợ kỹ thuật & phát triển Template theo mã hàng riêng",
     ],
   },
 ];
@@ -107,19 +111,22 @@ export default function TemplatesPage() {
               Thư viện mẫu
             </Link>
             <a
-              href="#pricing"
+              href="#plans"
               className="hover:text-[#4F46E5] transition-colors"
             >
-              Bảng giá SaaS
+              Gói dịch vụ
             </a>
           </nav>
 
-          <Button asChild size="default" className="shadow-sm">
-            <Link href="/studio">
-              Mở Studio CAD
-              <ArrowRight className="size-4" />
-            </Link>
-          </Button>
+          <div className="flex items-center gap-2.5">
+            <UserNavMenu />
+            <Button asChild size="default" className="shadow-sm">
+              <Link href="/studio">
+                Mở Studio CAD
+                <ArrowRight className="size-4" />
+              </Link>
+            </Button>
+          </div>
         </div>
       </header>
 
@@ -242,27 +249,28 @@ export default function TemplatesPage() {
           </div>
         </section>
 
-        {/* SaaS Pricing Section */}
+        {/* Service Tiers Section (Clean Copy — Consultation & Activation Flow) */}
         <section
-          id="pricing"
+          id="plans"
           className="border-t border-[#E2E8F0] bg-[#F8FAFC] py-16"
         >
           <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
             <div className="mx-auto max-w-2xl text-center space-y-2.5 mb-12">
               <p className="text-xs font-semibold uppercase tracking-wider text-[#4F46E5]">
-                Bảng giá dịch vụ (SaaS Pricing)
+                Gói dịch vụ &amp; Quyền lợi thành viên
               </p>
               <h2 className="text-2xl sm:text-3xl font-bold tracking-tight text-[#0F172A]">
-                Chọn gói phù hợp cho thợ rập & xưởng sản xuất
+                Chọn giải pháp phù hợp cho thợ rập &amp; xưởng sản xuất
               </h2>
               <p className="text-sm text-slate-600">
-                Tiết kiệm 90% thời gian dựng rập và nhảy size thủ công. Nâng cấp
-                hoặc hủy gói linh hoạt bất kỳ lúc nào.
+                Tiết kiệm 90% thời gian dựng rập và nhảy size thủ công. Liên hệ
+                đội ngũ FormCAD bất kỳ lúc nào để được tư vấn và kích hoạt gói
+                phù hợp.
               </p>
             </div>
 
             <div className="grid grid-cols-1 gap-6 lg:grid-cols-3">
-              {SAAS_PLANS.map((plan) => {
+              {SERVICE_TIERS.map((plan) => {
                 const Icon = plan.icon;
                 return (
                   <div
@@ -306,16 +314,13 @@ export default function TemplatesPage() {
                         )}
                       </div>
 
-                      <div className="mt-6 flex items-baseline gap-1">
-                        <span className="font-mono text-3xl font-bold tracking-tight text-[#0F172A]">
-                          {plan.price}
-                        </span>
-                        <span className="text-xs font-medium text-slate-500">
-                          {plan.period}
+                      <div className="mt-5">
+                        <span className="inline-flex rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-xs font-semibold text-slate-700">
+                          {plan.tierLabel}
                         </span>
                       </div>
 
-                      <p className="mt-2.5 text-xs leading-relaxed text-slate-600">
+                      <p className="mt-3 text-xs leading-relaxed text-slate-600">
                         {plan.description}
                       </p>
 
@@ -330,17 +335,25 @@ export default function TemplatesPage() {
                     </div>
 
                     <div className="mt-8">
-                      <Button
-                        asChild
-                        size="lg"
-                        variant={plan.highlighted ? "default" : "outline"}
-                        className="w-full"
-                      >
-                        <Link href={plan.ctaHref}>
-                          {plan.ctaLabel}
-                          <ArrowRight className="size-4" />
-                        </Link>
-                      </Button>
+                      {plan.actionType === "link" ? (
+                        <Button
+                          asChild
+                          size="lg"
+                          variant="outline"
+                          className="w-full"
+                        >
+                          <Link href={plan.ctaHref}>
+                            {plan.ctaLabel}
+                            <ArrowRight className="size-4" />
+                          </Link>
+                        </Button>
+                      ) : (
+                        <UpgradeTriggerButton
+                          label={plan.ctaLabel}
+                          featureLabel={plan.featureLabel}
+                          highlighted={plan.highlighted}
+                        />
+                      )}
                     </div>
                   </div>
                 );

@@ -679,7 +679,7 @@ export function generatePatternDxf(
       AAMA_DXF_LAYERS.CUT,
       { x: 0, y: extMaxY + headerStep * 3 },
       headerTextH,
-      `Style Name: ${styleCode || "PATTERNCAD"}`,
+      `Style Name: ${styleCode || "FORMCAD"}`,
       unit,
       7
     ),
@@ -687,7 +687,7 @@ export function generatePatternDxf(
       AAMA_DXF_LAYERS.CUT,
       { x: 0, y: extMaxY + headerStep * 2 },
       headerTextH,
-      `Author: PatternCAD Pro`,
+      `Author: FormCAD (formcad.vn)`,
       unit,
       7
     ),
@@ -781,7 +781,7 @@ export function generatePatternDxf(
 
   const dxfLines: string[] = [
     "999",
-    `PatternCAD Pro - AAMA/ASTM D6673 Graded DXF (${toAsciiSafe(options.templateName)})`,
+    `FormCAD - AAMA/ASTM D6673 Graded DXF (${toAsciiSafe(options.templateName)})`,
     "999",
     `Format: AutoCAD R12 (AC1009) | Units: ${unit} (1:1) | Sizes: ${exportedSizesLabel}`,
     "0",

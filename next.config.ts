@@ -5,6 +5,7 @@ const nextConfig: NextConfig = {
   cacheComponents: true,
   partialPrefetching: true,
   reactCompiler: true,
+  serverExternalPackages: ["pg", "@electric-sql/pglite"],
   turbopack: {
     rules: {
       "*.css": {

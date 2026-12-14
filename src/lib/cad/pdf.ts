@@ -419,8 +419,8 @@ export async function generatePatternPdfA0(
   const sheetHmm = Math.max(baseH, Math.ceil(neededH / 10) * 10);
 
   const pdfDoc = await PDFDocument.create();
-  pdfDoc.setTitle(`PatternCAD Pro - ${toAscii(options.templateName)} (A0 1:1)`);
-  pdfDoc.setCreator("PatternCAD Pro Parametric Engine");
+  pdfDoc.setTitle(`FormCAD - ${toAscii(options.templateName)} (A0 1:1)`);
+  pdfDoc.setCreator("FormCAD Parametric Engine");
 
   const font = await pdfDoc.embedFont(StandardFonts.Helvetica);
   const fontBold = await pdfDoc.embedFont(StandardFonts.HelveticaBold);
@@ -442,7 +442,7 @@ export async function generatePatternPdfA0(
   const topY = (sheetHmm - 26) * MM_TO_PT;
   page.drawText(
     toAscii(
-      `PATTERNCAD PRO  |  ${options.templateName.toUpperCase()}  |  A0 PLOTTER SHEET (SCALE 1:1)`
+      `FORMCAD.VN  |  ${options.templateName.toUpperCase()}  |  A0 PLOTTER SHEET (SCALE 1:1)`
     ),
     {
       x: 24 * MM_TO_PT,
@@ -585,8 +585,8 @@ export async function generatePatternPdfA4Tiled(
   }
 
   const pdfDoc = await PDFDocument.create();
-  pdfDoc.setTitle(`PatternCAD Pro - ${toAscii(options.templateName)} (A4 Tiled 1:1)`);
-  pdfDoc.setCreator("PatternCAD Pro Parametric Engine");
+  pdfDoc.setTitle(`FormCAD - ${toAscii(options.templateName)} (A4 Tiled 1:1)`);
+  pdfDoc.setCreator("FormCAD Parametric Engine");
 
   const font = await pdfDoc.embedFont(StandardFonts.Helvetica);
   const fontBold = await pdfDoc.embedFont(StandardFonts.HelveticaBold);
@@ -594,7 +594,7 @@ export async function generatePatternPdfA4Tiled(
   // ==================== PAGE 1: ASSEMBLY MAP ====================
   const mapPage = pdfDoc.addPage([A4_W_MM * MM_TO_PT, A4_H_MM * MM_TO_PT]);
 
-  mapPage.drawText("PATTERNCAD PRO  |  SO DO GHEP TRANG A4 (ASSEMBLY MAP)", {
+  mapPage.drawText("FORMCAD.VN  |  SO DO GHEP TRANG A4 (ASSEMBLY MAP)", {
     x: 15 * MM_TO_PT,
     y: (A4_H_MM - 20) * MM_TO_PT,
     size: 12,

@@ -7,11 +7,13 @@ import {
   AlertTriangle,
   ArrowLeft,
   CheckCircle2,
+  Crown,
   Download,
   FileCode2,
   FlipHorizontal2,
   Layers,
   Loader2,
+  Lock,
   Plus,
   Printer,
   RotateCcw,
@@ -20,6 +22,8 @@ import {
   Trash2,
   Wand2,
 } from "lucide-react";
+import { useAuth } from "@/components/auth/AuthProvider";
+import { UserNavMenu } from "@/components/auth/UserNavMenu";
 import {
   generateFullScaleMarkerPdf,
   generateMarkerDxf,
@@ -178,6 +182,7 @@ function autoSplitPoIntoMarkers(
 
 export function MarkerWorkspace() {
   const searchParams = useSearchParams();
+  const { user, loading: authLoading, isPro, openUpgradeModal } = useAuth();
   const printAreaRef = useRef<HTMLDivElement>(null);
 
   // Hydrate initial pattern once from Studio sessionStorage (or fallback cleanly to URL ?template=...)
@@ -650,7 +655,31 @@ export function MarkerWorkspace() {
     win.document.close();
   };
 
-  const handleDownloadMarkerDxf = () => {
+  const verifyProMarkerExport = async (format: string): Promise<boolean> => {
+    try {
+      const res = await fetch("/api/usage/marker", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          format,
+          styleCode: markerCodeWithMat,
+          fabricWidthCm: Math.round(marker.fabricWidthMm / 10),
+          pieceCount: marker.placedPieces.length,
+        }),
+      });
+      if (!res.ok) {
+        openUpgradeModal("Xuất sơ đồ giác cắt 1:1");
+        return false;
+      }
+      return true;
+    } catch {
+      openUpgradeModal("Xuất sơ đồ giác cắt 1:1");
+      return false;
+    }
+  };
+
+  const handleDownloadMarkerDxf = async () => {
+    if (!(await verifyProMarkerExport("marker-dxf"))) return;
     const { content, filename } = generateMarkerDxf(marker, markerCodeWithMat);
     const blob = new Blob([content], { type: "application/dxf;charset=utf-8" });
     const url = URL.createObjectURL(blob);
@@ -663,7 +692,8 @@ export function MarkerWorkspace() {
     URL.revokeObjectURL(url);
   };
 
-  const handleDownloadMarkerPlt = () => {
+  const handleDownloadMarkerPlt = async () => {
+    if (!(await verifyProMarkerExport("marker-plt"))) return;
     const { content, filename } = generateMarkerPlt(marker, {
       styleCode: markerCodeWithMat,
       orderNumber,
@@ -688,6 +718,7 @@ export function MarkerWorkspace() {
   const handleDownloadPlotterPdf1To1 = async () => {
     setIsGeneratingPdf(true);
     try {
+      if (!(await verifyProMarkerExport("marker-pdf"))) return;
       const { bytes, filename } = await generateFullScaleMarkerPdf(
         marker,
         templateName,
@@ -724,6 +755,81 @@ export function MarkerWorkspace() {
     marker.totalFabricMeters,
     userEnv.unitSystem
   );
+
+  if (authLoading) {
+    return (
+      <div className="flex h-screen w-screen items-center justify-center bg-slate-50 text-xs text-slate-500">
+        <Loader2 className="mr-2 size-4 animate-spin" />
+        Đang kiểm tra quyền truy cập Giác sơ đồ...
+      </div>
+    );
+  }
+
+  if (!isPro) {
+    return (
+      <div className="flex h-screen w-screen flex-col bg-slate-50 text-[#0F172A]">
+        <header className="flex h-12 shrink-0 items-center justify-between border-b border-[#E2E8F0] bg-white px-4">
+          <div className="flex items-center gap-3">
+            <Link
+              href={`/studio?template=${templateId}`}
+              className="inline-flex items-center gap-1.5 rounded-md border border-[#E2E8F0] bg-slate-50 px-2.5 py-1 text-xs font-semibold text-slate-700 hover:bg-indigo-50 hover:text-[#4F46E5]"
+            >
+              <ArrowLeft className="size-3.5" />
+              Quay lại Studio
+            </Link>
+            <Logo compact href="/" />
+          </div>
+          <UserNavMenu compact />
+        </header>
+
+        <div className="flex flex-1 items-center justify-center p-6">
+          <div className="w-full max-w-lg rounded-2xl border border-[#E2E8F0] bg-white p-8 text-center shadow-sm space-y-4">
+            <div className="mx-auto flex size-12 items-center justify-center rounded-2xl border border-indigo-200 bg-indigo-50 text-[#4F46E5]">
+              <Lock className="size-5" />
+            </div>
+            <div className="space-y-1.5">
+              <h1 className="text-lg font-bold text-[#0F172A]">
+                Giác sơ đồ tự động thuộc Gói Chuyên nghiệp (Pro)
+              </h1>
+              <p className="text-xs leading-relaxed text-slate-600">
+                Tính năng giác sơ đồ vải toàn màn hình, tùy chọn khổ vải, chia nhiều bàn giác theo đơn PO và xuất file máy vẽ sơ đồ 1:1 (.PLT / .DXF / PDF) dành cho tài khoản đã kích hoạt gói Pro hoặc Studio.
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center justify-center gap-2.5 pt-2">
+              {!user ? (
+                <>
+                  <Button asChild size="sm">
+                    <Link href="/login?next=/marker">Đăng nhập tài khoản</Link>
+                  </Button>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={() => openUpgradeModal("Giác sơ đồ tự động (/marker)")}
+                  >
+                    <Crown className="size-3.5 text-[#4F46E5]" />
+                    Liên hệ để nâng cấp gói
+                  </Button>
+                </>
+              ) : (
+                <Button
+                  size="sm"
+                  onClick={() => openUpgradeModal("Giác sơ đồ tự động (/marker)")}
+                >
+                  <Crown className="size-3.5" />
+                  Liên hệ để nâng cấp gói Pro
+                </Button>
+              )}
+              <Button asChild variant="outline" size="sm">
+                <Link href={`/studio?template=${templateId}`}>
+                  Quay lại Studio CAD
+                </Link>
+              </Button>
+            </div>
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="flex h-screen w-screen flex-col overflow-hidden bg-slate-100 text-[#0F172A]">
@@ -812,6 +918,8 @@ export function MarkerWorkspace() {
             <Printer className="size-3.5" />
             In Bản Giác A4
           </Button>
+          <div className="h-4 w-px bg-[#E2E8F0] shrink-0" />
+          <UserNavMenu compact />
         </div>
       </header>
 
@@ -1623,7 +1731,7 @@ export function MarkerWorkspace() {
             <div className="flex flex-wrap items-start justify-between gap-2 border-b-2 border-[#0F172A] pb-2.5">
               <div>
                 <div className="text-[10px] font-bold uppercase tracking-wider text-[#4F46E5]">
-                  PATTERNCAD PRO • PHIẾU SƠ ĐỒ GIÁC MẪU &amp; LỆNH TRẢI VẢI ({orderNumber}) —{" "}
+                  FORMCAD • PHIẾU SƠ ĐỒ GIÁC MẪU &amp; LỆNH TRẢI VẢI ({orderNumber}) —{" "}
                   {activeMarkerRow?.name}
                 </div>
                 <h2 className="text-base font-extrabold uppercase text-[#0F172A]">

@@ -407,7 +407,7 @@ export function WorkOrderModal({
               <div className="header-box flex items-start justify-between border-b-2 border-[#0F172A] pb-2.5 mb-3">
                 <div>
                   <div className="text-[10px] font-bold uppercase tracking-wider text-[#4F46E5]">
-                    PATTERNCAD PRO • TÀI LIỆU KỸ THUẬT XƯỞNG MAY
+                    FORMCAD • TÀI LIỆU KỸ THUẬT XƯỞNG MAY
                   </div>
                   <h1 className="text-base font-extrabold uppercase tracking-tight text-[#0F172A] mt-0.5">
                     PHIẾU LỆNH SẢN XUẤT & HƯỚNG DẪN MAY

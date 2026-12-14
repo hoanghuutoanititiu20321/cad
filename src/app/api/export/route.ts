@@ -1,5 +1,7 @@
 import { NextResponse } from "next/server";
 import JSZip from "jszip";
+import { requireApiPro } from "@/lib/auth/session";
+import { logUsage } from "@/lib/db";
 import { generatePatternDxf, type DxfUnit } from "@/lib/cad/dxf";
 import { generatePatternPdfA0, generatePatternPdfA4Tiled } from "@/lib/cad/pdf";
 import { generatePatternPlt } from "@/lib/cad/plt";
@@ -32,6 +34,14 @@ interface ExportRequestBody {
 const VALID_SIZES: SizeCode[] = ["S", "M", "L", "XL"];
 
 export async function POST(request: Request) {
+  const auth = await requireApiPro();
+  if (!auth.ok) {
+    return NextResponse.json(
+      { error: auth.error, code: auth.code },
+      { status: auth.status }
+    );
+  }
+
   try {
     const body = (await request.json()) as ExportRequestBody;
 
@@ -86,6 +96,12 @@ export async function POST(request: Request) {
         templateName: exportBaseName,
       });
 
+      await logUsage(auth.user.id, "EXPORT_DXF", {
+        templateId: template.id,
+        sizes,
+        filename: dxf.filename,
+      });
+
       return new NextResponse(dxf.content, {
         status: 200,
         headers: {
@@ -107,6 +123,12 @@ export async function POST(request: Request) {
         includeNotches: includeMarkings,
         includeAnnotations: includeMarkings,
         templateName: exportBaseName,
+      });
+
+      await logUsage(auth.user.id, "EXPORT_PLT", {
+        templateId: template.id,
+        sizes,
+        filename: plt.filename,
       });
 
       return new NextResponse(plt.content, {
@@ -132,6 +154,12 @@ export async function POST(request: Request) {
         templateName: templateLabel,
       });
 
+      await logUsage(auth.user.id, "EXPORT_PDF_A0", {
+        templateId: template.id,
+        sizes,
+        filename: pdf.filename,
+      });
+
       return new NextResponse(Buffer.from(pdf.bytes), {
         status: 200,
         headers: {
@@ -153,6 +181,12 @@ export async function POST(request: Request) {
         includeNotches: includeMarkings,
         includeAnnotations: includeMarkings,
         templateName: templateLabel,
+      });
+
+      await logUsage(auth.user.id, "EXPORT_PDF_A4", {
+        templateId: template.id,
+        sizes,
+        filename: pdf.filename,
       });
 
       return new NextResponse(Buffer.from(pdf.bytes), {
@@ -218,6 +252,12 @@ export async function POST(request: Request) {
     });
 
     const zipFilename = `tech-pack-${template.id}-${sizes.join("-")}.zip`;
+
+    await logUsage(auth.user.id, "EXPORT_ZIP", {
+      templateId: template.id,
+      sizes,
+      filename: zipFilename,
+    });
 
     return new NextResponse(Buffer.from(zipBytes), {
       status: 200,

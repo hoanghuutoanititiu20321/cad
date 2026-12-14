@@ -30,10 +30,10 @@ export function Logo({ compact = false, href = "/", className }: LogoProps) {
       <span className="flex flex-col leading-none">
         <span className="flex items-center gap-1.5">
           <span className="text-sm font-bold tracking-tight text-[#0F172A]">
-            PatternCAD
+            FormCAD
           </span>
           <span className="rounded bg-indigo-50 px-1.5 py-0.5 text-[10px] font-semibold tracking-wide text-[#4F46E5] border border-indigo-200/80">
-            PRO
+            .VN
           </span>
         </span>
         {!compact && (

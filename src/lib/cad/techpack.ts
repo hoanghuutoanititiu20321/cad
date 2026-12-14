@@ -14,7 +14,7 @@ export function generateTechPackCsv(
     grading.entries.find((e) => e.size === grading.baseSize) ??
     grading.entries[0];
 
-  lines.push(`PatternCAD Pro - TECH PACK & GRADING SPECIFICATION`);
+  lines.push(`FormCAD (formcad.vn) - TECH PACK & GRADING SPECIFICATION`);
   lines.push(`Template,${templateName}`);
   lines.push(`Base Size,${grading.baseSize}`);
   lines.push(`Exported Sizes,${exportedSizes.join(" / ")}`);

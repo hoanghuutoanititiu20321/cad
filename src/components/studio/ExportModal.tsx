@@ -22,6 +22,7 @@ import type {
   SizeCode,
 } from "@/lib/cad/types";
 import { cn } from "@/lib/utils";
+import { useAuth } from "@/components/auth/AuthProvider";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -118,6 +119,7 @@ export function ExportModal({
   initialSizes,
   isCustomDigitized = false,
 }: ExportModalProps) {
+  const { openUpgradeModal } = useAuth();
   const [format, setFormat] = useState<ExportFormat>("dxf");
   const [unit, setUnit] = useState<DxfUnit>("mm");
   const [selectedSizes, setSelectedSizes] = useState<SizeCode[]>(
@@ -200,7 +202,17 @@ export function ExportModal({
       if (!response.ok) {
         const err = (await response.json().catch(() => ({}))) as {
           error?: string;
+          code?: string;
         };
+        if (
+          response.status === 401 ||
+          response.status === 403 ||
+          err.code === "UPGRADE_REQUIRED"
+        ) {
+          onOpenChange(false);
+          openUpgradeModal("Xuất file sản xuất DXF / PLT / PDF 1:1");
+          return;
+        }
         throw new Error(err.error ?? "Không thể xuất file sản xuất");
       }
 

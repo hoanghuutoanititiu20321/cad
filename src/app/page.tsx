@@ -12,6 +12,7 @@ import {
   Scissors,
 } from "lucide-react";
 import { Logo } from "@/components/brand/Logo";
+import { UserNavMenu } from "@/components/auth/UserNavMenu";
 import { HeroCadPreview } from "@/components/landing/HeroCadPreview";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -73,17 +74,12 @@ export default function HomePage() {
               Kiến trúc Engine
             </a>
             <Link href="/templates" className="hover:text-[#4F46E5] transition-colors">
-              Thư viện mẫu & Bảng giá
+              Thư viện mẫu &amp; Gói dịch vụ
             </Link>
           </nav>
 
-          <div className="flex items-center gap-3">
-            <Badge
-              variant="secondary"
-              className="hidden sm:inline-flex font-mono text-[11px]"
-            >
-              MVP v1.0 • Light CAD
-            </Badge>
+          <div className="flex items-center gap-2.5">
+            <UserNavMenu />
             <Button asChild size="default" className="shadow-sm">
               <Link href="/studio">
                 Mở Studio CAD
@@ -145,7 +141,7 @@ export default function HomePage() {
                   <Button asChild variant="outline" size="lg" className="h-12 px-5 text-sm">
                     <Link href="/templates">
                       <FileCode2 className="size-4 text-[#4F46E5]" />
-                      Thư viện mẫu & Bảng giá
+                      Thư viện mẫu &amp; Gói dịch vụ
                     </Link>
                   </Button>
                 </div>

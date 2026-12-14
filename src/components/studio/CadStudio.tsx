@@ -7,11 +7,13 @@ import {
   ArrowLeft,
   Box,
   ClipboardCheck,
+  Cloud,
   Columns2,
   Download,
   GripVertical,
   Layers,
   LayoutGrid,
+  Lock,
   PanelLeftOpen,
   PenTool,
   ScanLine,
@@ -19,6 +21,8 @@ import {
   SlidersHorizontal,
   X,
 } from "lucide-react";
+import { useAuth } from "@/components/auth/AuthProvider";
+import { UserNavMenu } from "@/components/auth/UserNavMenu";
 import { saveMarkerSession } from "@/lib/cad/markerSession";
 import { buildCustomSizeGrading } from "@/lib/cad/sizeSystems";
 import type {
@@ -46,6 +50,10 @@ import {
   type CadCanvasHandle,
   type LayerVisibility,
 } from "./CadCanvas";
+import {
+  CloudPatternsModal,
+  type LoadedCloudPattern,
+} from "./CloudPatternsModal";
 import { ExportModal } from "./ExportModal";
 import { GarmentViewer3D } from "./GarmentViewer3D";
 import {
@@ -99,12 +107,20 @@ function getDefaultGradingOverrides(tplId: string): GradingOverrides {
 
 export function CadStudio({
   initialTemplateId = "circle-skirt",
+  initialPatternId = null,
 }: {
   initialTemplateId?: string;
+  initialPatternId?: string | null;
 }) {
   const router = useRouter();
+  const { isPro, openUpgradeModal } = useAuth();
   const [templateId, setTemplateId] = useState(initialTemplateId);
   const template = useMemo(() => getTemplateById(templateId), [templateId]);
+  const [cloudModalOpen, setCloudModalOpen] = useState(false);
+  const [activeCloudPatternId, setActiveCloudPatternId] = useState<string | null>(
+    initialPatternId
+  );
+  const [activeCloudPatternName, setActiveCloudPatternName] = useState<string>("");
 
   const [params, setParams] = useState<ParamValues>(() =>
     getTemplateById(initialTemplateId).getDefaultParams()
@@ -149,6 +165,61 @@ export function CadStudio({
   const [isResizingParams, setIsResizingParams] = useState(false);
   const [inspectorOpen, setInspectorOpen] = useState(false);
   const canvasRef = useRef<CadCanvasHandle>(null);
+
+  // Auto-load saved Cloud pattern if ?pattern=<id> is in URL
+  useEffect(() => {
+    if (!initialPatternId) return;
+    let cancelled = false;
+    (async () => {
+      try {
+        const res = await fetch(`/api/patterns/${initialPatternId}`, {
+          cache: "no-store",
+        });
+        if (!res.ok || cancelled) return;
+        const data = (await res.json()) as { pattern: LoadedCloudPattern };
+        const p = data.pattern;
+        if (!p || cancelled) return;
+        setActiveCloudPatternId(p.id);
+        setActiveCloudPatternName(p.name);
+        setTemplateId(p.templateId);
+        setParams(p.params);
+        setBaseSize(p.baseSize);
+        const nextSizes =
+          Array.isArray(p.sizeList) && p.sizeList.length > 0
+            ? p.sizeList
+            : ["S", "M", "L", "XL"];
+        setSizeList(nextSizes);
+        setVisibleSizes(nextSizes);
+        setGradingOverrides(p.gradingOverrides);
+        setDigitizedPattern(p.customDigitized ?? null);
+        requestAnimationFrame(() => canvasRef.current?.fitAll());
+      } catch {
+        // Ignore if unauthorized or missing
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [initialPatternId]);
+
+  const handleLoadCloudPattern = (p: LoadedCloudPattern) => {
+    setActiveCloudPatternId(p.id);
+    setActiveCloudPatternName(p.name);
+    setTemplateId(p.templateId);
+    setParams(p.params);
+    setBaseSize(p.baseSize);
+    const nextSizes =
+      Array.isArray(p.sizeList) && p.sizeList.length > 0
+        ? p.sizeList
+        : ["S", "M", "L", "XL"];
+    setSizeList(nextSizes);
+    setVisibleSizes(nextSizes);
+    setGradingOverrides(p.gradingOverrides);
+    setDigitizedPattern(p.customDigitized ?? null);
+    setSelectedPieceId(null);
+    canvasRef.current?.resetPieceOffsets();
+    requestAnimationFrame(() => canvasRef.current?.fitAll());
+  };
 
   // Horizontal drag-resize listener for Left Parameter Panel (240px .. 460px)
   useEffect(() => {
@@ -450,43 +521,107 @@ export function CadStudio({
           <Button
             variant="outline"
             size="sm"
-            onClick={() => setDigitizerModalOpen(true)}
+            onClick={() => setCloudModalOpen(true)}
+            className="h-8 gap-1 px-2 border-[#E2E8F0] bg-white text-slate-700 hover:bg-slate-50 hover:text-[#4F46E5] text-xs font-semibold whitespace-nowrap"
+            title={
+              activeCloudPatternName
+                ? `Đang mở: ${activeCloudPatternName} — Bấm để lưu hoặc mở rập Cloud`
+                : "Lưu rập lên Cloud / Mở rập đã lưu"
+            }
+          >
+            <Cloud className="size-3.5 text-[#4F46E5]" />
+            <span className="hidden xl:inline">Lưu rập</span>
+          </Button>
+
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => {
+              if (!isPro) {
+                openUpgradeModal("Phóng rập & Số hóa ảnh 2D");
+                return;
+              }
+              setDigitizerModalOpen(true);
+            }}
             className="h-8 gap-1 px-2 border-indigo-300 bg-indigo-50/80 text-[#4F46E5] hover:bg-indigo-100/80 text-xs font-semibold whitespace-nowrap"
+            title={
+              isPro
+                ? "Phóng rập 1:1 từ ảnh chụp 2D"
+                : "Tính năng Gói Pro — Bấm để xem quyền lợi & liên hệ nâng cấp"
+            }
           >
             <ScanLine className="size-3.5" />
             <span>Phóng ảnh</span>
+            {!isPro && <Lock className="size-3 opacity-75" />}
           </Button>
 
           <Button
             variant="outline"
             size="sm"
-            onClick={() => setSpecAuditModalOpen(true)}
+            onClick={() => {
+              if (!isPro) {
+                openUpgradeModal("Kiểm rập QC theo thông số khách hàng");
+                return;
+              }
+              setSpecAuditModalOpen(true);
+            }}
             className="h-8 gap-1 px-2 border-amber-300 bg-amber-50/80 text-amber-900 hover:bg-amber-100/80 text-xs font-semibold whitespace-nowrap"
-            title="Kiểm tra khớp thông số giữa rập & tài liệu kỹ thuật khách hàng"
+            title={
+              isPro
+                ? "Kiểm tra khớp thông số giữa rập & tài liệu kỹ thuật khách hàng"
+                : "Tính năng Gói Pro — Bấm để xem quyền lợi & liên hệ nâng cấp"
+            }
           >
             <ClipboardCheck className="size-3.5" />
             <span>Kiểm rập</span>
+            {!isPro && <Lock className="size-3 opacity-75" />}
           </Button>
 
           <Button
             variant="outline"
             size="sm"
-            onClick={handleOpenMarkerPage}
+            onClick={() => {
+              if (!isPro) {
+                openUpgradeModal("Giác sơ đồ cắt tự động (/marker)");
+                return;
+              }
+              handleOpenMarkerPage();
+            }}
             className="h-8 gap-1 px-2 border-emerald-300 bg-emerald-50/70 text-emerald-800 hover:bg-emerald-100/80 text-xs font-semibold whitespace-nowrap"
-            title="Mở trang Giác sơ đồ toàn màn hình (/marker)"
+            title={
+              isPro
+                ? "Mở trang Giác sơ đồ toàn màn hình (/marker)"
+                : "Tính năng Gói Pro — Bấm để xem quyền lợi & liên hệ nâng cấp"
+            }
           >
             <Scissors className="size-3.5" />
             <span>Giác sơ đồ</span>
+            {!isPro && <Lock className="size-3 opacity-75" />}
           </Button>
 
           <Button
             size="sm"
-            onClick={() => setExportModalOpen(true)}
+            onClick={() => {
+              if (!isPro) {
+                openUpgradeModal("Xuất file sản xuất DXF / PLT / PDF 1:1");
+                return;
+              }
+              setExportModalOpen(true);
+            }}
             className="h-8 gap-1 px-2.5 text-xs whitespace-nowrap"
+            title={
+              isPro
+                ? "Xuất file sản xuất AAMA DXF, HPGL PLT, PDF A0/A4 & Tech Pack"
+                : "Tính năng Gói Pro — Bấm để xem quyền lợi & liên hệ nâng cấp"
+            }
           >
             <Download className="size-3.5" />
             <span>Export</span>
+            {!isPro && <Lock className="size-3 opacity-85" />}
           </Button>
+
+          <div className="h-4 w-px bg-[#E2E8F0] shrink-0" />
+          <UserNavMenu compact />
         </div>
       </header>
 
@@ -667,6 +802,27 @@ export function CadStudio({
           </>
         )}
       </div>
+
+      {/* Cloud Save & Open Pattern Modal */}
+      <CloudPatternsModal
+        key={`cloud-${cloudModalOpen ? "open" : "closed"}-${activeCloudPatternId ?? template.id}`}
+        open={cloudModalOpen}
+        onOpenChange={setCloudModalOpen}
+        currentPatternId={activeCloudPatternId}
+        currentPatternName={activeCloudPatternName}
+        templateId={template.id}
+        templateName={template.name}
+        baseSize={baseSize}
+        sizeList={sizeList}
+        params={params}
+        gradingOverrides={gradingOverrides}
+        digitizedPattern={digitizedPattern}
+        onSaved={(id, name) => {
+          setActiveCloudPatternId(id);
+          setActiveCloudPatternName(name);
+        }}
+        onLoadPattern={handleLoadCloudPattern}
+      />
 
       {/* 2D Pattern Image Digitizer & 1:1 Scaler ("Phóng rập từ hình ảnh") */}
       <ImageDigitizerModal

@@ -1,5 +1,5 @@
 import { cookies, headers } from "next/headers";
-import { and, asc, eq, gt, inArray, isNull } from "drizzle-orm";
+import { and, asc, desc, eq, gt, inArray, isNull } from "drizzle-orm";
 import { getDb, schema } from "@/lib/db";
 import type { UserRow } from "@/lib/db/schema";
 import {
@@ -76,7 +76,10 @@ export async function getAuthContext(): Promise<AuthContext> {
     return {
       user: null,
       sessionId: null,
-      kicked: session.revokedReason === "NEW_DEVICE_LOGIN" || session.revokedReason === "ADMIN_REVOKE",
+      kicked:
+        session.revokedReason === "NEW_DEVICE_LOGIN" ||
+        session.revokedReason === "ADMIN_REVOKE" ||
+        session.revokedReason === "DEVICE_LIMIT_REDUCED",
       kickedReason: session.revokedReason,
     };
   }
@@ -247,6 +250,44 @@ export async function revokeAllUserSessions(
       .set({ revokedAt: new Date(), revokedReason: reason })
       .where(inArray(schema.sessions.id, ids));
   }
+}
+
+/**
+ * Immediately trims active sessions down to `maxDevices`, keeping the most
+ * recently active sessions and revoking older excess sessions.
+ */
+export async function enforceDeviceLimitForUser(
+  userId: string,
+  maxDevices: number
+): Promise<number> {
+  const db = await getDb();
+  const now = new Date();
+  const limit = Math.max(1, Math.round(maxDevices));
+
+  const active = await db
+    .select({ id: schema.sessions.id })
+    .from(schema.sessions)
+    .where(
+      and(
+        eq(schema.sessions.userId, userId),
+        isNull(schema.sessions.revokedAt),
+        gt(schema.sessions.expiresAt, now)
+      )
+    )
+    .orderBy(desc(schema.sessions.lastActiveAt), desc(schema.sessions.createdAt));
+
+  if (active.length <= limit) return 0;
+
+  const toRevokeIds = active.slice(limit).map((s) => s.id);
+  await db
+    .update(schema.sessions)
+    .set({
+      revokedAt: now,
+      revokedReason: "DEVICE_LIMIT_REDUCED",
+    })
+    .where(inArray(schema.sessions.id, toRevokeIds));
+
+  return toRevokeIds.length;
 }
 
 export async function requireApiAuth(): Promise<

@@ -3,7 +3,11 @@ import { eq } from "drizzle-orm";
 import { getDb, logUsage, schema } from "@/lib/db";
 import { hashPassword } from "@/lib/auth/crypto";
 import type { PlanTier } from "@/lib/auth/plans";
-import { requireApiAdmin, revokeAllUserSessions } from "@/lib/auth/session";
+import {
+  enforceDeviceLimitForUser,
+  requireApiAdmin,
+  revokeAllUserSessions,
+} from "@/lib/auth/session";
 
 interface AdminUpdateUserBody {
   plan?: PlanTier;
@@ -107,8 +111,11 @@ export async function PATCH(
       .set(updates)
       .where(eq(schema.users.id, id));
 
+    let kickedSessions = 0;
     if (body.revokeSessions || body.isActive === false || body.resetPassword) {
       await revokeAllUserSessions(id, "ADMIN_REVOKE");
+    } else if (updates.maxDevices !== undefined) {
+      kickedSessions = await enforceDeviceLimitForUser(id, updates.maxDevices);
     }
 
     await logUsage(auth.user.id, "ADMIN_UPDATE_USER", {
@@ -116,10 +123,12 @@ export async function PATCH(
       targetEmail: target.email,
       plan: updates.plan ?? target.plan,
       addDays: body.addDays ?? null,
+      maxDevices: updates.maxDevices ?? target.maxDevices,
+      kickedSessions,
       isActive: updates.isActive ?? target.isActive,
     });
 
-    return NextResponse.json({ ok: true });
+    return NextResponse.json({ ok: true, kickedSessions });
   } catch (error) {
     const message =
       error instanceof Error ? error.message : "Cập nhật người dùng thất bại.";

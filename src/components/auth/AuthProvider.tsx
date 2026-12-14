@@ -115,15 +115,33 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     };
   }, []);
 
-  // Periodic background session heartbeat (every 60s when logged in) to enforce anti-sharing promptly
+  // Instant session re-check on tab focus/visibility + 15s background heartbeat while visible
   useEffect(() => {
     if (!user) return;
+    let lastCheckedAt = Date.now();
+    const checkNow = () => {
+      const now = Date.now();
+      if (now - lastCheckedAt < 2_000) return;
+      lastCheckedAt = now;
+      void refresh();
+    };
+    const onFocus = () => checkNow();
+    const onVisibility = () => {
+      if (document.visibilityState === "visible") checkNow();
+    };
+    window.addEventListener("focus", onFocus);
+    document.addEventListener("visibilitychange", onVisibility);
     const timer = window.setInterval(() => {
       if (document.visibilityState === "visible") {
+        lastCheckedAt = Date.now();
         void refresh();
       }
-    }, 60_000);
-    return () => window.clearInterval(timer);
+    }, 15_000);
+    return () => {
+      window.removeEventListener("focus", onFocus);
+      document.removeEventListener("visibilitychange", onVisibility);
+      window.clearInterval(timer);
+    };
   }, [user, refresh]);
 
   const logout = useCallback(async () => {
@@ -175,7 +193,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
               <p className="leading-relaxed text-amber-900">
                 {kickedReason === "ACCOUNT_DISABLED"
                   ? "Tài khoản của bạn hiện đang tạm ngưng hoạt động. Vui lòng liên hệ đội ngũ hỗ trợ FormCAD."
-                  : "Tài khoản này vừa được đăng nhập trên một thiết bị khác hoặc đã bị đăng xuất từ xa."}
+                  : kickedReason === "DEVICE_LIMIT_REDUCED"
+                    ? "Giới hạn số thiết bị đăng nhập của tài khoản đã thay đổi. Phiên cũ hơn trên thiết bị này đã tự động kết thúc."
+                    : "Tài khoản này vừa được đăng nhập trên một thiết bị khác hoặc đã bị đăng xuất từ xa."}
               </p>
               <div className="flex items-center gap-2 pt-1">
                 <Button asChild size="sm" className="h-7 text-xs">

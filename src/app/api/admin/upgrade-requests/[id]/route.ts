@@ -2,7 +2,10 @@ import { NextResponse } from "next/server";
 import { eq } from "drizzle-orm";
 import { getDb, logUsage, schema } from "@/lib/db";
 import type { PlanTier } from "@/lib/auth/plans";
-import { requireApiAdmin } from "@/lib/auth/session";
+import {
+  enforceDeviceLimitForUser,
+  requireApiAdmin,
+} from "@/lib/auth/session";
 
 interface HandleUpgradeRequestBody {
   action?: "APPROVE" | "REJECT";
@@ -100,6 +103,8 @@ export async function PATCH(
         updatedAt: now,
       })
       .where(eq(schema.users.id, user.id));
+
+    await enforceDeviceLimitForUser(user.id, nextMaxDevices);
 
     await db
       .update(schema.upgradeRequests)

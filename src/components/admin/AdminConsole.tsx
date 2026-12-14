@@ -318,13 +318,20 @@ export function AdminConsole() {
         resetPassword: editForm.resetPassword.trim() || undefined,
       }),
     });
-    const d = (await res.json().catch(() => ({}))) as { error?: string };
+    const d = (await res.json().catch(() => ({}))) as {
+      error?: string;
+      kickedSessions?: number;
+    };
     if (!res.ok) {
       showToast("err", d.error ?? "Lưu thay đổi thất bại.");
       return;
     }
+    const kickedInfo =
+      d.kickedSessions && d.kickedSessions > 0
+        ? ` (đã tự động đăng xuất ${d.kickedSessions} thiết bị vượt giới hạn)`
+        : "";
     setEditingUser(null);
-    showToast("ok", `Đã cập nhật tài khoản ${editingUser.email}.`);
+    showToast("ok", `Đã cập nhật tài khoản ${editingUser.email}${kickedInfo}.`);
     await loadAll();
   };
 

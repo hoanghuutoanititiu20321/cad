@@ -559,7 +559,8 @@ export function ParameterPanel({
           </div>
         </div>
 
-        {/* Standard Body / Tech Pack Quick Presets (from Excel + WV1499LSB-TD) */}
+        {/* Standard Body / Tech Pack Quick Presets (hidden when viewing custom Master DXF Pattern) */}
+        {!templateId.startsWith("master:") && (
         <div className="rounded-lg border border-indigo-100 bg-indigo-50/35 p-2.5 space-y-2">
           <div className="flex items-center gap-1.5 text-[11px] font-semibold text-[#0F172A]">
             <UserCheck className="size-3.5 text-[#4F46E5]" />
@@ -762,6 +763,7 @@ export function ParameterPanel({
             </div>
           )}
         </div>
+        )}
 
         {/* Dynamic Schema Groups (Advanced / Sub-detail groups collapsed cleanly by default!) */}
         {schema.groups.map((group, groupIdx) => {

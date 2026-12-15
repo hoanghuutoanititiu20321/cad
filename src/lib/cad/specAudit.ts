@@ -14,7 +14,8 @@
  */
 
 import * as XLSX from "xlsx";
-import { computeBoundingBoxFromPoints, roundCm, roundMm, samplePathPoints } from "./math";
+import { parseUniversalDxf } from "./dxfParser";
+import { roundCm, roundMm, samplePathPoints } from "./math";
 import type { BoundingBox, NestedGradingResult, Point2D, SizeCode } from "./types";
 
 export type AuditUnit = "cm" | "in";
@@ -550,6 +551,7 @@ export function buildAuditRowsFromStudioGrading(
         ? [
             { pomKey: "chest", pomName: "Vòng ngực áo (Top Chest)", defaultAddCm: 2.0, read: (e) => e.measurements.chestCm ?? null },
             { pomKey: "shoulder", pomName: "Ngang vai (Shoulder)", defaultAddCm: 1.0, read: (e) => e.measurements.shoulderCm ?? null },
+            { pomKey: "armholeHalf", pomName: "1/2 Vòng nách (Armhole)", defaultAddCm: 0, read: (e) => e.measurements.armholeHalfCm ?? null },
             { pomKey: "bodyLength", pomName: "Dài áo (Top Length)", defaultAddCm: 2.0, read: (e) => e.measurements.bodyLengthCm ?? null },
             { pomKey: "sleeveLength", pomName: "Dài tay (Sleeve Length)", defaultAddCm: 1.5, read: (e) => e.measurements.sleeveLengthCm ?? null },
             { pomKey: "waist", pomName: "Vòng eo quần (Pant Waist)", defaultAddCm: 0, read: (e) => e.measurements.waistCm },
@@ -626,385 +628,49 @@ export function buildAuditRowsFromStudioGrading(
   });
 }
 
-// Recognize ALL real garment size tokens including Gerber kids/adult 2C..14Y..8XL, odd/even numeric 1..44, slash 0/23
+// Recognize ALL real garment size tokens including Gerber kids/adult 2C..14Y..10XL, odd/even numeric 1..44, slash 0/23
 const SIZE_CODE_REGEX =
-  /^(?:[2-8]?X[SL]|XX[SL]|[SML]|1X|2X|3X|4X|5X|6X|7X|8X|\d{1,2}[CYM]|\d{1,2}\/\d{2}|(?:[1-9]|[1-4]\d))$/i;
+  /^(?:10X[SL]|[2-9]?X[SL]|XX[SL]|[SML]|1X|2X|3X|4X|5X|6X|7X|8X|9X|10X|\d{1,2}[CYM]|\d{1,2}\/\d{2}|(?:[1-9]|[1-4]\d))$/i;
 
 function normalizeSizeToken(raw: string): string {
   return raw.replace(/^Size\s*/i, "").trim().toUpperCase();
 }
 
 /**
- * Parse an uploaded AAMA / ASTM / Gerber / Optitex / AutoCAD `.DXF` file completely client-side!
- * Preserves BOTH Cut (Layer 1/0) and Sew (Layer 14/SEW) contours per piece per size (supports 1..30+ sizes!).
+ * Parse an uploaded AAMA / ASTM D6673 / Gerber AccuMark / Optitex / Lectra / Richpeace / Plotter `.DXF` file!
+ * Uses `parseUniversalDxf` with full POLYLINE/LWPOLYLINE/LINE/ARC/SPLINE/BLOCK/INSERT & graph endpoint contour stitching.
  */
 export function parseDxfPatternFile(
   dxfText: string,
   filename: string
 ): ParsedDxfResult {
-  const lines = dxfText.replace(/\r\n/g, "\n").split("\n");
-  const pairs: Array<{ code: number; val: string }> = [];
-  for (let i = 0; i + 1 < lines.length; i += 2) {
-    const code = parseInt(lines[i].trim(), 10);
-    if (!Number.isNaN(code)) {
-      pairs.push({ code, val: lines[i + 1].trim() });
-    }
-  }
+  const parsed = parseUniversalDxf(dxfText, filename);
 
-  // Detect $INSUNITS from HEADER (1 = inches, 4 = mm, 5 = cm)
-  let headerUnit: "mm" | "cm" | "in" | null = null;
-  for (let i = 0; i < pairs.length - 1; i++) {
-    if (pairs[i].code === 9 && pairs[i].val === "$INSUNITS") {
-      const u = parseInt(pairs[i + 1].val, 10);
-      if (u === 1) headerUnit = "in";
-      else if (u === 4) headerUnit = "mm";
-      else if (u === 5) headerUnit = "cm";
-      break;
-    }
-  }
+  const pieces: ParsedDxfPieceSummary[] = parsed.allPieces.map((p) => ({
+    blockName: p.blockName,
+    pieceName: p.name,
+    size: p.size,
+    widthCm: p.widthCm,
+    heightCm: p.heightCm,
+    perimeterCm: p.perimeterCm,
+  }));
 
-  interface RawPolyChain {
-    layer: string;
-    pts: Point2D[];
-  }
-
-  interface RawBlock {
-    name: string;
-    pieceNameText?: string;
-    sizeText?: string;
-    chains: RawPolyChain[];
-  }
-
-  const blocks: RawBlock[] = [];
-  const rootChains: RawPolyChain[] = [];
-  let inSection = "";
-  let currentBlock: RawBlock | null = null;
-  let currentEntity = "";
-  let inPolyline = false;
-  let activeChain: RawPolyChain | null = null;
-  let curX: number | null = null;
-  let curY: number | null = null;
-  let curX2: number | null = null;
-  let curY2: number | null = null;
-  let curLayer = "1";
-
-  const pushChainToOwner = (ch: RawPolyChain | null) => {
-    if (!ch || ch.pts.length < 2) return;
-    if (currentBlock) currentBlock.chains.push(ch);
-    else rootChains.push(ch);
-  };
-
-  for (let i = 0; i < pairs.length; i++) {
-    const { code, val } = pairs[i];
-
-    if (code === 0) {
-      // Flush pending LINE or VERTEX
-      if (currentEntity === "VERTEX" && activeChain && curX !== null && curY !== null) {
-        activeChain.pts.push({ x: curX, y: curY });
-      } else if (
-        currentEntity === "LINE" &&
-        curX !== null &&
-        curY !== null &&
-        curX2 !== null &&
-        curY2 !== null
-      ) {
-        const owner = currentBlock ? currentBlock.chains : rootChains;
-        const last = owner[owner.length - 1];
-        if (
-          last &&
-          last.layer === curLayer &&
-          last.pts.length > 0 &&
-          Math.hypot(
-            last.pts[last.pts.length - 1].x - curX,
-            last.pts[last.pts.length - 1].y - curY
-          ) < 0.5
-        ) {
-          last.pts.push({ x: curX2, y: curY2 });
-        } else {
-          owner.push({
-            layer: curLayer,
-            pts: [
-              { x: curX, y: curY },
-              { x: curX2, y: curY2 },
-            ],
-          });
-        }
-      } else if (currentEntity === "LWPOLYLINE" && activeChain) {
-        pushChainToOwner(activeChain);
-        activeChain = null;
-      }
-
-      curX = null;
-      curY = null;
-      curX2 = null;
-      curY2 = null;
-
-      if (val === "SECTION") {
-        const next = pairs[i + 1];
-        if (next && next.code === 2) inSection = next.val;
-        continue;
-      }
-      if (val === "ENDSEC") {
-        inSection = "";
-        currentBlock = null;
-        activeChain = null;
-        continue;
-      }
-      if (val === "BLOCK" && inSection === "BLOCKS") {
-        currentBlock = { name: "", chains: [] };
-        currentEntity = "BLOCK";
-        continue;
-      }
-      if (val === "ENDBLK" && currentBlock) {
-        if (
-          currentBlock.chains.length > 0 &&
-          !currentBlock.name.startsWith("*")
-        ) {
-          blocks.push(currentBlock);
-        }
-        currentBlock = null;
-        currentEntity = "";
-        activeChain = null;
-        continue;
-      }
-      if (val === "POLYLINE") {
-        inPolyline = true;
-        currentEntity = "POLYLINE";
-        curLayer = "1";
-        activeChain = { layer: curLayer, pts: [] };
-        continue;
-      }
-      if (val === "LWPOLYLINE") {
-        currentEntity = "LWPOLYLINE";
-        curLayer = "1";
-        activeChain = { layer: curLayer, pts: [] };
-        continue;
-      }
-      if (val === "SEQEND") {
-        inPolyline = false;
-        pushChainToOwner(activeChain);
-        activeChain = null;
-        currentEntity = "";
-        continue;
-      }
-      currentEntity = val;
-      if (val !== "VERTEX") curLayer = "1";
-      continue;
-    }
-
-    if (currentEntity === "BLOCK" && currentBlock && code === 2) {
-      currentBlock.name = val;
-    }
-    if (code === 8) {
-      curLayer = val.toUpperCase();
-      if (activeChain && (currentEntity === "POLYLINE" || currentEntity === "LWPOLYLINE")) {
-        activeChain.layer = curLayer;
-      }
-    }
-    if (currentEntity === "TEXT" && code === 1 && currentBlock) {
-      if (/^Piece Name:/i.test(val)) {
-        currentBlock.pieceNameText = val.replace(/^Piece Name:\s*/i, "").trim();
-      } else if (/^Size:/i.test(val)) {
-        currentBlock.sizeText = val.replace(/^Size:\s*/i, "").trim();
-      }
-    }
-    if (currentEntity === "LWPOLYLINE" && activeChain) {
-      if (code === 10) curX = parseFloat(val);
-      else if (code === 20 && curX !== null) {
-        const y = parseFloat(val);
-        if (!Number.isNaN(curX) && !Number.isNaN(y)) {
-          activeChain.pts.push({ x: curX, y });
-        }
-        curX = null;
-      }
-    } else if (currentEntity === "VERTEX" && inPolyline) {
-      if (code === 10) curX = parseFloat(val);
-      else if (code === 20) curY = parseFloat(val);
-    } else if (currentEntity === "LINE") {
-      if (code === 10) curX = parseFloat(val);
-      else if (code === 20) curY = parseFloat(val);
-      else if (code === 11) curX2 = parseFloat(val);
-      else if (code === 21) curY2 = parseFloat(val);
-    }
-  }
-
-  if (activeChain) pushChainToOwner(activeChain);
-
-  if (blocks.length === 0 && rootChains.length > 0) {
-    // Split disconnected root contours into individual pieces if no BLOCKS exist
-    const mainChains = rootChains.filter((c) => c.pts.length >= 3);
-    mainChains.forEach((ch, idx) => {
-      blocks.push({
-        name: `${filename.replace(/\.dxf$/i, "")}_P${idx + 1}`,
-        chains: [ch],
-      });
-    });
-  }
-
-  // Estimate source unit if header didn't specify
-  let maxSpan = 0;
-  for (const b of blocks) {
-    for (const ch of b.chains) {
-      const bb = computeBoundingBoxFromPoints(ch.pts);
-      maxSpan = Math.max(maxSpan, bb.width, bb.height);
-    }
-  }
-  const detectedUnit: "mm" | "cm" | "in" =
-    headerUnit ?? (maxSpan > 220 ? "mm" : maxSpan < 45 ? "in" : "cm");
-  const toMm = detectedUnit === "mm" ? 1 : detectedUnit === "in" ? 25.4 : 10;
-
-  const pieces: ParsedDxfPieceSummary[] = [];
   const piecesBySize: Record<SizeCode, AuditPieceGeometry[]> = {};
-  const sizeOrder: SizeCode[] = [];
-
-  for (let bIdx = 0; bIdx < blocks.length; bIdx++) {
-    const b = blocks[bIdx];
-    const isSewLayer = (l: string) => l === "14" || l.includes("SEW") || l === "8";
-    const isCutLayer = (l: string) =>
-      l === "1" || l === "0" || l.includes("CUT") || l.includes("BOUND");
-    const isInternalLayer = (l: string) =>
-      l === "8" || l === "11" || l.includes("INT") || l.includes("DART");
-
-    const cutCandidates = b.chains.filter((c) => isCutLayer(c.layer) && c.pts.length >= 3);
-    const sewCandidates = b.chains.filter((c) => isSewLayer(c.layer) && c.pts.length >= 3);
-    const allLong = b.chains.filter((c) => c.pts.length >= 3);
-
-    const pickLargest = (list: RawPolyChain[]): Point2D[] => {
-      if (list.length === 0) return [];
-      let best = list[0];
-      let bestPerim = polygonPerimeterMm(best.pts);
-      for (let k = 1; k < list.length; k++) {
-        const p = polygonPerimeterMm(list[k].pts);
-        if (p > bestPerim) {
-          bestPerim = p;
-          best = list[k];
-        }
-      }
-      return best.pts;
-    };
-
-    const rawCut = pickLargest(cutCandidates.length > 0 ? cutCandidates : allLong);
-    if (rawCut.length < 3) continue;
-    const rawSew = pickLargest(sewCandidates);
-
-    // Convert DXF (Y-up) -> SVG CAD mm (Y-down: flip Y cleanly!)
-    const flipToMm = (pts: Point2D[]): Point2D[] =>
-      pts.map((p) => ({ x: roundMm(p.x * toMm), y: roundMm(-p.y * toMm) }));
-
-    const cutPolyMm = flipToMm(rawCut);
-    const sewPolyMm = rawSew.length >= 3 ? flipToMm(rawSew) : cutPolyMm;
-    const internalPolysMm = b.chains
-      .filter((c) => isInternalLayer(c.layer) && c.pts !== rawCut && c.pts !== rawSew && c.pts.length >= 2)
-      .map((c) => flipToMm(c.pts));
-
-    const bboxMm = computeBoundingBoxFromPoints(cutPolyMm);
-    const widthCm = roundCm(bboxMm.width / 10, 2);
-    const heightCm = roundCm(bboxMm.height / 10, 2);
-    if (widthCm < 1 && heightCm < 1) continue;
-
-    // Infer size from AAMA `Size:` text OR suffix like `_M`, `-2XL`, `_10C`, `_14Y`, `_13`, `_0/23`
-    let size: SizeCode = b.sizeText ? normalizeSizeToken(b.sizeText) : "";
-    if (!size) {
-      const m = b.name.match(
-        /(?:_|-|\s)([2-8]?X[SL]|XX[SL]|[SML]|\d{1,2}[CYM]|\d{1,2}\/\d{2}|\d{1,2})$/i
-      );
-      size = m ? m[1].toUpperCase() : "M";
-    }
-    if (!sizeOrder.includes(size)) sizeOrder.push(size);
-
-    const pieceName =
-      (
-        b.pieceNameText ||
-        b.name.replace(
-          /(?:_|-|\s)([2-8]?X[SL]|XX[SL]|[SML]|\d{1,2}[CYM]|\d{1,2}\/\d{2}|\d{1,2})$/i,
-          ""
-        )
-      ).trim() || b.name;
-
-    const pieceKey = pieceName.toLowerCase().replace(/\s+/g, "_");
-    const perimCm = roundCm(polygonPerimeterMm(sewPolyMm) / 10, 2);
-
-    pieces.push({
-      blockName: b.name,
-      pieceName,
-      size,
-      widthCm,
-      heightCm,
-      perimeterCm: perimCm,
-    });
-
-    if (!piecesBySize[size]) piecesBySize[size] = [];
-    piecesBySize[size].push({
-      pieceKey,
-      code: `P-${String(piecesBySize[size].length + 1).padStart(2, "0")}`,
-      name: pieceName,
-      size,
-      cutPolyMm,
-      sewPolyMm,
-      internalPolysMm,
-      bboxMm,
-      widthCm,
-      heightCm,
-      perimeterCm: perimCm,
-    });
+  for (const sz of parsed.sizes) {
+    piecesBySize[sz] = (parsed.piecesBySize[sz] ?? []).map((p) => ({
+      pieceKey: p.pieceKey,
+      code: p.code,
+      name: p.name,
+      size: p.size,
+      cutPolyMm: p.cutPolyMm,
+      sewPolyMm: p.sewPolyMm,
+      internalPolysMm: p.internalPolysMm,
+      bboxMm: p.bboxMm,
+      widthCm: p.widthCm,
+      heightCm: p.heightCm,
+      perimeterCm: p.perimeterCm,
+    }));
   }
-
-  // If DXF pieces inside each size all sit at origin (0,0) overlapping each other, neatly pack them side-by-side!
-  const sizes = sizeOrder.length > 0 ? sizeOrder : ["M"];
-  const baseSize = sizes.includes("M")
-    ? "M"
-    : sizes[Math.floor(sizes.length / 2)] ?? sizes[0];
-
-  // Check if base size pieces overlap near origin and auto-layout them consistently across all sizes
-  const baseList = piecesBySize[baseSize] ?? [];
-  const shouldAutoPack =
-    baseList.length > 1 &&
-    baseList.every(
-      (pc) =>
-        Math.abs(pc.bboxMm.minX - baseList[0].bboxMm.minX) < 80 &&
-        Math.abs(pc.bboxMm.minY - baseList[0].bboxMm.minY) < 80
-    );
-
-  if (shouldAutoPack) {
-    const offsetsByKey = new Map<string, { dx: number; dy: number }>();
-    let curX = 0;
-    let curY = 0;
-    let rowMaxH = 0;
-    const maxRowW = 2200;
-    for (const bp of baseList) {
-      if (curX > 0 && curX + bp.bboxMm.width > maxRowW) {
-        curX = 0;
-        curY += rowMaxH + 120;
-        rowMaxH = 0;
-      }
-      offsetsByKey.set(bp.pieceKey, {
-        dx: curX - bp.bboxMm.minX,
-        dy: curY - bp.bboxMm.minY,
-      });
-      curX += bp.bboxMm.width + 110;
-      if (bp.bboxMm.height > rowMaxH) rowMaxH = bp.bboxMm.height;
-    }
-
-    for (const sz of sizes) {
-      for (const pc of piecesBySize[sz] ?? []) {
-        const off = offsetsByKey.get(pc.pieceKey);
-        if (!off) continue;
-        const shift = (pts: Point2D[]) =>
-          pts.map((p) => ({ x: roundMm(p.x + off.dx), y: roundMm(p.y + off.dy) }));
-        pc.cutPolyMm = shift(pc.cutPolyMm);
-        pc.sewPolyMm = shift(pc.sewPolyMm);
-        pc.internalPolysMm = pc.internalPolysMm.map(shift);
-        pc.bboxMm = computeBoundingBoxFromPoints(pc.cutPolyMm);
-      }
-    }
-  }
-
-  // Compute combined base bbox
-  const allBasePts = (piecesBySize[baseSize] ?? []).flatMap((p) => p.cutPolyMm);
-  const baseBboxMm =
-    allBasePts.length > 0
-      ? computeBoundingBoxFromPoints(allBasePts)
-      : { minX: 0, minY: 0, maxX: 500, maxY: 500, width: 500, height: 500 };
 
   const pomBySize: Record<string, Record<SizeCode, number>> = {};
   for (const pc of pieces) {
@@ -1018,18 +684,18 @@ export function parseDxfPatternFile(
 
   return {
     filename,
-    detectedUnit,
-    sizes,
+    detectedUnit: parsed.detectedUnit,
+    sizes: parsed.sizes,
     pieces,
     pomBySize,
     dataset: {
       sourceName: filename,
       sourceType: "dxf",
-      detectedUnit,
-      baseSize,
-      sizes,
+      detectedUnit: parsed.detectedUnit,
+      baseSize: parsed.baseSize,
+      sizes: parsed.sizes,
       piecesBySize,
-      baseBboxMm,
+      baseBboxMm: parsed.baseBboxMm,
     },
   };
 }

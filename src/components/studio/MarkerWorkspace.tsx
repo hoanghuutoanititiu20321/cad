@@ -834,24 +834,27 @@ export function MarkerWorkspace() {
   return (
     <div className="flex h-screen w-screen flex-col overflow-hidden bg-slate-100 text-[#0F172A]">
       {/* Dedicated Full-Page Top Navigation & Export Bar */}
-      <header className="flex h-12 shrink-0 items-center justify-between gap-3 border-b border-[#E2E8F0] bg-white px-3.5">
-        <div className="flex items-center gap-2.5 min-w-0">
+      <header className="flex h-12 shrink-0 items-center justify-between gap-2 border-b border-[#E2E8F0] bg-white px-2.5 xl:px-3.5 min-w-0">
+        <div className="flex items-center gap-1.5 xl:gap-2.5 min-w-0 flex-1 overflow-hidden">
           <Link
             href={`/studio?template=${templateId}`}
-            className="inline-flex items-center gap-1.5 rounded-md border border-[#E2E8F0] bg-slate-50 px-2.5 py-1 text-xs font-semibold text-slate-700 hover:bg-indigo-50 hover:text-[#4F46E5] transition-colors shrink-0"
+            className="inline-flex h-8 items-center gap-1 rounded-md border border-[#E2E8F0] bg-slate-50 px-2 text-xs font-semibold text-slate-700 hover:bg-indigo-50 hover:text-[#4F46E5] transition-colors shrink-0 whitespace-nowrap"
+            title="Quay lại Studio"
           >
             <ArrowLeft className="size-3.5" />
-            Quay lại Studio
+            <span className="hidden lg:inline">
+              <span className="hidden 2xl:inline">Quay lại </span>Studio
+            </span>
           </Link>
 
           <div className="h-4 w-px bg-[#E2E8F0] shrink-0" />
           <Logo compact href="/" />
           <div className="hidden md:block h-4 w-px bg-[#E2E8F0] shrink-0" />
 
-          <div className="flex items-center gap-2 min-w-0">
-            <span className="inline-flex items-center gap-1 rounded bg-emerald-50 border border-emerald-200 px-2 py-0.5 text-[11px] font-bold text-emerald-800 shrink-0">
+          <div className="hidden md:flex items-center gap-1.5 xl:gap-2 min-w-0 flex-1 max-w-[380px]">
+            <span className="inline-flex items-center gap-1 rounded bg-emerald-50 border border-emerald-200 px-2 py-0.5 text-[11px] font-bold text-emerald-800 shrink-0 whitespace-nowrap">
               <Scissors className="size-3" />
-              GIÁC SƠ ĐỒ (MARKER)
+              GIÁC SƠ ĐỒ<span className="hidden 2xl:inline"> (MARKER)</span>
             </span>
             {digitizedGrading ? (
               <span className="truncate rounded bg-indigo-50 border border-indigo-200 px-2 py-0.5 text-xs font-semibold text-[#4F46E5]">
@@ -859,7 +862,7 @@ export function MarkerWorkspace() {
               </span>
             ) : (
               <Select value={templateId} onValueChange={handleTemplateSwitch}>
-                <SelectTrigger className="h-8 w-56 border-[#E2E8F0] bg-slate-50/70 text-xs font-semibold">
+                <SelectTrigger className="h-8 w-full min-w-[110px] max-w-[175px] xl:max-w-[220px] border-[#E2E8F0] bg-slate-50/70 text-xs font-semibold [&>span]:truncate">
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
@@ -877,46 +880,50 @@ export function MarkerWorkspace() {
         </div>
 
         {/* Plotter & Export Controls */}
-        <div className="flex items-center gap-1.5 shrink-0">
+        <div className="flex items-center gap-1 xl:gap-1.5 shrink-0">
           <Button
             variant="outline"
             size="sm"
             onClick={handleDownloadMarkerPlt}
-            className="h-8 gap-1.5 border-emerald-300 bg-emerald-50/80 text-emerald-800 hover:bg-emerald-100 text-xs font-semibold"
+            className="h-8 gap-1 px-2 xl:px-2.5 border-emerald-300 bg-emerald-50/80 text-emerald-800 hover:bg-emerald-100 text-xs font-semibold whitespace-nowrap"
           >
             <Download className="size-3.5" />
-            PLT / HPGL 1:1
+            <span>
+              PLT<span className="hidden xl:inline"> / HPGL</span> 1:1
+            </span>
           </Button>
           <Button
             variant="outline"
             size="sm"
             onClick={handleDownloadMarkerDxf}
-            className="h-8 gap-1.5 text-xs"
+            className="h-8 gap-1 px-2 xl:px-2.5 text-xs whitespace-nowrap"
           >
             <FileCode2 className="size-3.5 text-[#4F46E5]" />
-            DXF 1:1
+            <span>DXF 1:1</span>
           </Button>
           <Button
             variant="outline"
             size="sm"
             onClick={handleDownloadPlotterPdf1To1}
             disabled={isGeneratingPdf}
-            className="h-8 gap-1.5 text-xs"
+            className="h-8 gap-1 px-2 xl:px-2.5 text-xs whitespace-nowrap"
           >
             {isGeneratingPdf ? (
               <Loader2 className="size-3.5 animate-spin" />
             ) : (
               <Download className="size-3.5 text-emerald-600" />
             )}
-            PDF 1:1
+            <span>PDF 1:1</span>
           </Button>
           <Button
             size="sm"
             onClick={handlePrintMiniMarkerA4}
-            className="h-8 gap-1.5 text-xs"
+            className="h-8 gap-1 px-2 xl:px-2.5 text-xs whitespace-nowrap"
           >
             <Printer className="size-3.5" />
-            In Bản Giác A4
+            <span>
+              In<span className="hidden xl:inline"> Bản Giác</span> A4
+            </span>
           </Button>
           <div className="h-4 w-px bg-[#E2E8F0] shrink-0" />
           <UserNavMenu compact />

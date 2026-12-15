@@ -150,8 +150,42 @@ export const siteSettings = pgTable("site_settings", {
     .defaultNow(),
 });
 
+export const masterTemplates = pgTable(
+  "master_templates",
+  {
+    id: text("id").primaryKey(),
+    code: text("code").notNull(),
+    name: text("name").notNull(),
+    englishName: text("english_name").notNull(),
+    category: text("category").notNull(),
+    description: text("description").notNull().default(""),
+    baseSize: text("base_size").notNull().default("M"),
+    sizes: jsonb("sizes").$type<string[]>().notNull(),
+    specFields: jsonb("spec_fields").$type<Record<string, unknown>[]>().notNull(),
+    dxfPiecesBySize: jsonb("dxf_pieces_by_size")
+      .$type<Record<string, unknown[]>>()
+      .notNull(),
+    specTableRows: jsonb("spec_table_rows").$type<Record<string, unknown>[] | null>(),
+    isPublished: boolean("is_published").notNull().default(true),
+    createdBy: text("created_by").references(() => users.id, {
+      onDelete: "set null",
+    }),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (table) => [
+    index("idx_master_templates_published").on(table.isPublished),
+    index("idx_master_templates_code").on(table.code),
+  ]
+);
+
 export type UserRow = typeof users.$inferSelect;
 export type SessionRow = typeof sessions.$inferSelect;
 export type SavedPatternRow = typeof savedPatterns.$inferSelect;
 export type UpgradeRequestRow = typeof upgradeRequests.$inferSelect;
 export type UsageLogRow = typeof usageLogs.$inferSelect;
+export type MasterTemplateRow = typeof masterTemplates.$inferSelect;

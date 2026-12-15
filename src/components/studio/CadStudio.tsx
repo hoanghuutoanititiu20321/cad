@@ -6,6 +6,7 @@ import { useRouter } from "next/navigation";
 import {
   ArrowLeft,
   Box,
+  ChevronDown,
   ClipboardCheck,
   Cloud,
   Columns2,
@@ -19,11 +20,19 @@ import {
   ScanLine,
   Scissors,
   SlidersHorizontal,
+  Wrench,
   X,
 } from "lucide-react";
 import { useAuth } from "@/components/auth/AuthProvider";
 import { UserNavMenu } from "@/components/auth/UserNavMenu";
 import { saveAuditSession } from "@/lib/cad/auditSession";
+import {
+  buildGradingFromMasterTemplate,
+  buildSchemaFromMasterTemplate,
+  getMasterTemplateDefaultParams,
+  type MasterTemplateRecord,
+  type MasterTemplateSummary,
+} from "@/lib/cad/masterTemplateEngine";
 import { saveMarkerSession } from "@/lib/cad/markerSession";
 import { buildCustomSizeGrading } from "@/lib/cad/sizeSystems";
 import type {
@@ -109,14 +118,19 @@ function getDefaultGradingOverrides(tplId: string): GradingOverrides {
 export function CadStudio({
   initialTemplateId = "circle-skirt",
   initialPatternId = null,
+  initialMasterId = null,
 }: {
   initialTemplateId?: string;
   initialPatternId?: string | null;
+  initialMasterId?: string | null;
 }) {
   const router = useRouter();
   const { isPro, openUpgradeModal } = useAuth();
   const [templateId, setTemplateId] = useState(initialTemplateId);
   const template = useMemo(() => getTemplateById(templateId), [templateId]);
+  const [masterList, setMasterList] = useState<MasterTemplateSummary[]>([]);
+  const [activeMasterTemplate, setActiveMasterTemplate] =
+    useState<MasterTemplateRecord | null>(null);
   const [cloudModalOpen, setCloudModalOpen] = useState(false);
   const [activeCloudPatternId, setActiveCloudPatternId] = useState<string | null>(
     initialPatternId
@@ -165,7 +179,97 @@ export function CadStudio({
   const [paramsWidth, setParamsWidth] = useState(295);
   const [isResizingParams, setIsResizingParams] = useState(false);
   const [inspectorOpen, setInspectorOpen] = useState(false);
+  const [toolsMenuOpen, setToolsMenuOpen] = useState(false);
+  const toolsMenuRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<CadCanvasHandle>(null);
+
+  useEffect(() => {
+    if (!toolsMenuOpen) return;
+    const onDown = (e: MouseEvent) => {
+      if (
+        toolsMenuRef.current &&
+        !toolsMenuRef.current.contains(e.target as Node)
+      ) {
+        setToolsMenuOpen(false);
+      }
+    };
+    window.addEventListener("mousedown", onDown);
+    return () => window.removeEventListener("mousedown", onDown);
+  }, [toolsMenuOpen]);
+
+  // Load published Master Templates catalog for the Studio dropdown
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        const res = await fetch("/api/master-templates", { cache: "no-store" });
+        if (!res.ok || cancelled) return;
+        const data = (await res.json()) as { templates?: MasterTemplateSummary[] };
+        if (!cancelled) setMasterList(data.templates ?? []);
+      } catch {
+        // Silent fallback
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const applyLoadedMasterTemplate = (mst: MasterTemplateRecord) => {
+    setDigitizedPattern(null);
+    setActiveMasterTemplate(mst);
+    setParams(getMasterTemplateDefaultParams(mst));
+    const nextSizes = mst.sizes.length > 0 ? mst.sizes : [mst.baseSize];
+    setSizeList(nextSizes);
+    setBaseSize(mst.baseSize);
+    if (nextSizes.length > 6) {
+      const bIdx = Math.max(0, nextSizes.indexOf(mst.baseSize));
+      const start = Math.max(0, Math.min(nextSizes.length - 5, bIdx - 2));
+      setVisibleSizes(nextSizes.slice(start, start + 5));
+    } else {
+      setVisibleSizes([...nextSizes]);
+    }
+    setParamsOpen(true);
+    setSelectedPieceId(null);
+    canvasRef.current?.resetPieceOffsets();
+    requestAnimationFrame(() => canvasRef.current?.fitAll());
+  };
+
+  const loadMasterTemplateById = async (masterId: string) => {
+    try {
+      const res = await fetch(`/api/master-templates/${masterId}`, {
+        cache: "no-store",
+      });
+      if (!res.ok) return;
+      const data = (await res.json()) as { template?: MasterTemplateRecord };
+      if (data.template) applyLoadedMasterTemplate(data.template);
+    } catch {
+      // Ignore load error
+    }
+  };
+
+  // Auto-load Master Template if ?master=<id> is in URL
+  useEffect(() => {
+    if (!initialMasterId) return;
+    let cancelled = false;
+    (async () => {
+      try {
+        const res = await fetch(`/api/master-templates/${initialMasterId}`, {
+          cache: "no-store",
+        });
+        if (!res.ok || cancelled) return;
+        const data = (await res.json()) as { template?: MasterTemplateRecord };
+        if (data.template && !cancelled) {
+          applyLoadedMasterTemplate(data.template);
+        }
+      } catch {
+        // Ignore load error
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [initialMasterId]);
 
   // Auto-load saved Cloud pattern if ?pattern=<id> is in URL
   useEffect(() => {
@@ -249,19 +353,54 @@ export function CadStudio({
 
   // Active grading expanded to any user-chosen size list (`S–XL`, `2XS–6XL`, `25–38`, `0/23–11/29`, `1–18`, custom!)
   const grading = useMemo(() => {
-    const raw = digitizedPattern ? digitizedPattern.grading : parametricGrading;
-    return buildCustomSizeGrading(raw, sizeList, baseSize, {
-      template: digitizedPattern ? undefined : template,
+    if (digitizedPattern) {
+      return buildCustomSizeGrading(digitizedPattern.grading, sizeList, baseSize, {
+        overrides: gradingOverrides,
+      });
+    }
+    if (activeMasterTemplate) {
+      return buildGradingFromMasterTemplate(
+        activeMasterTemplate,
+        params,
+        baseSize,
+        sizeList,
+        gradingOverrides
+      );
+    }
+    return buildCustomSizeGrading(parametricGrading, sizeList, baseSize, {
+      template,
       overrides: gradingOverrides,
     });
   }, [
+    activeMasterTemplate,
     baseSize,
     digitizedPattern,
     gradingOverrides,
+    params,
     parametricGrading,
     sizeList,
     template,
   ]);
+
+  const activeSchema = useMemo(
+    () =>
+      activeMasterTemplate
+        ? buildSchemaFromMasterTemplate(activeMasterTemplate)
+        : template.schema,
+    [activeMasterTemplate, template.schema]
+  );
+
+  const activeDisplayName = digitizedPattern
+    ? `${digitizedPattern.styleName} (${digitizedPattern.styleCode})`
+    : activeMasterTemplate
+      ? `${activeMasterTemplate.name} (${activeMasterTemplate.code})`
+      : `${template.name} (${template.englishName})`;
+
+  const activeStyleCode = digitizedPattern
+    ? digitizedPattern.styleCode
+    : activeMasterTemplate
+      ? activeMasterTemplate.code
+      : template.id;
 
   const handleSizeListChange = (nextSizes: SizeCode[], nextBase?: SizeCode) => {
     if (nextSizes.length === 0) return;
@@ -286,10 +425,8 @@ export function CadStudio({
   const handleOpenAuditPage = () => {
     saveAuditSession({
       templateId: template.id,
-      templateName: digitizedPattern
-        ? `${digitizedPattern.styleName} (${digitizedPattern.styleCode})`
-        : `${template.name} (${template.englishName})`,
-      styleCode: digitizedPattern ? digitizedPattern.styleCode : template.id,
+      templateName: activeDisplayName,
+      styleCode: activeStyleCode,
       params,
       baseSize,
       sizeList,
@@ -303,16 +440,18 @@ export function CadStudio({
   const handleOpenMarkerPage = () => {
     saveMarkerSession({
       templateId: template.id,
-      templateName: digitizedPattern
-        ? `${digitizedPattern.styleName} (${digitizedPattern.styleCode})`
-        : `${template.name} (${template.englishName})`,
-      styleCode: digitizedPattern ? digitizedPattern.styleCode : template.id,
+      templateName: activeDisplayName,
+      styleCode: activeStyleCode,
       params,
       baseSize,
       sizeList,
       gradingOverrides,
       userEnv,
-      digitizedGrading: digitizedPattern ? digitizedPattern.grading : null,
+      digitizedGrading: digitizedPattern
+        ? digitizedPattern.grading
+        : activeMasterTemplate
+          ? grading
+          : null,
     });
     router.push(`/marker?template=${encodeURIComponent(template.id)}`);
   };
@@ -361,9 +500,15 @@ export function CadStudio({
   };
 
   const handleTemplateSwitch = (nextId: string) => {
+    if (nextId.startsWith("master:")) {
+      const mId = nextId.slice("master:".length);
+      void loadMasterTemplateById(mId);
+      return;
+    }
     const found = TEMPLATE_CATALOG.find((t) => t.id === nextId);
     if (found?.status !== "active" || !found.template) return;
     setDigitizedPattern(null);
+    setActiveMasterTemplate(null);
     setTemplateId(nextId);
     setParams(found.template.getDefaultParams());
     setSizeList(["S", "M", "L", "XL"]);
@@ -376,6 +521,7 @@ export function CadStudio({
   };
 
   const handleApplyDigitizedPattern = (payload: DigitizedPatternPayload) => {
+    setActiveMasterTemplate(null);
     setDigitizedPattern(payload);
     setSelectedPieceId(null);
     setViewMode("2d");
@@ -384,6 +530,20 @@ export function CadStudio({
   };
 
   const handleReset = () => {
+    if (activeMasterTemplate) {
+      setParams(getMasterTemplateDefaultParams(activeMasterTemplate));
+      const nextSizes =
+        activeMasterTemplate.sizes.length > 0
+          ? activeMasterTemplate.sizes
+          : [activeMasterTemplate.baseSize];
+      setSizeList(nextSizes);
+      setBaseSize(activeMasterTemplate.baseSize);
+      setVisibleSizes(nextSizes.slice(0, 5));
+      setSelectedPieceId(null);
+      canvasRef.current?.resetPieceOffsets();
+      requestAnimationFrame(() => canvasRef.current?.fitAll());
+      return;
+    }
     setParams(template.getDefaultParams());
     setSizeList(["S", "M", "L", "XL"]);
     setBaseSize("M");
@@ -418,16 +578,17 @@ export function CadStudio({
 
   return (
     <div className="flex h-screen w-screen flex-col overflow-hidden bg-white text-[#0F172A]">
-      {/* Studio Top Bar (1 — Clean single-row header, no wrap on 1280px–1366px) */}
-      <header className="flex h-12 shrink-0 items-center justify-between gap-2 border-b border-[#E2E8F0] bg-white px-3">
-        <div className="flex items-center gap-2 min-w-0">
+      {/* Studio Top Bar — Clean single-row responsive header (zero overlap from 768px to 2560px) */}
+      <header className="flex h-12 shrink-0 items-center justify-between gap-2 border-b border-[#E2E8F0] bg-white px-2.5 xl:px-3 min-w-0">
+        {/* Left: Back + Brand + Fluid Template Selector */}
+        <div className="flex items-center gap-1.5 xl:gap-2 min-w-0 flex-1 overflow-hidden">
           <Link
             href="/"
-            className="inline-flex items-center gap-1 rounded-md px-1.5 py-1 text-xs font-medium text-slate-500 transition-colors hover:bg-slate-100 hover:text-[#0F172A] shrink-0"
+            className="inline-flex h-7 w-7 min-[1860px]:w-auto min-[1860px]:px-1.5 items-center justify-center gap-1 rounded-md text-xs font-medium text-slate-500 transition-colors hover:bg-slate-100 hover:text-[#0F172A] shrink-0"
             title="Quay lại Trang chủ"
           >
             <ArrowLeft className="size-3.5" />
-            <span className="hidden xl:inline">Trang chủ</span>
+            <span className="hidden min-[1860px]:inline whitespace-nowrap">Trang chủ</span>
           </Link>
 
           <div className="h-4 w-px bg-[#E2E8F0] shrink-0" />
@@ -436,13 +597,13 @@ export function CadStudio({
 
           <div className="hidden md:block h-4 w-px bg-[#E2E8F0] shrink-0" />
 
-          {/* Plugin Template Selector */}
-          <div className="hidden md:flex items-center gap-1.5 min-w-0">
+          {/* Plugin Template Selector (flex-shrinks & truncates cleanly without ever colliding) */}
+          <div className="hidden md:flex items-center gap-1.5 min-w-0 flex-1 max-w-[420px]">
             <Select
-              value={templateId}
+              value={activeMasterTemplate ? `master:${activeMasterTemplate.id}` : templateId}
               onValueChange={handleTemplateSwitch}
             >
-              <SelectTrigger className="h-8 w-52 lg:w-60 border-[#E2E8F0] bg-slate-50/70 text-xs font-semibold">
+              <SelectTrigger className="h-8 w-full min-w-[115px] max-w-[200px] min-[1340px]:max-w-[190px] 2xl:max-w-[245px] min-[1800px]:max-w-[270px] border-[#E2E8F0] bg-slate-50/70 text-xs font-semibold [&>span]:truncate">
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
@@ -464,29 +625,41 @@ export function CadStudio({
                     </span>
                   </SelectItem>
                 ))}
+                {masterList.map((m) => (
+                  <SelectItem key={`master:${m.id}`} value={`master:${m.id}`}>
+                    <span className="flex items-center gap-2">
+                      <span>
+                        {m.name} ({m.code})
+                      </span>
+                      <span className="rounded bg-emerald-50 border border-emerald-200 px-1.5 py-0.5 text-[9px] font-bold text-emerald-700">
+                        Rập gốc
+                      </span>
+                    </span>
+                  </SelectItem>
+                ))}
               </SelectContent>
             </Select>
 
             <Link
               href="/templates"
-              className="inline-flex h-8 items-center gap-1 rounded-md border border-[#E2E8F0] bg-white px-2 text-xs font-medium text-slate-600 transition-colors hover:bg-slate-50 hover:text-[#4F46E5] shrink-0 whitespace-nowrap"
+              className="hidden min-[1340px]:inline-flex h-8 items-center gap-1 rounded-md border border-[#E2E8F0] bg-white px-2 text-xs font-medium text-slate-600 transition-colors hover:bg-slate-50 hover:text-[#4F46E5] shrink-0 whitespace-nowrap"
               title="Thư viện mẫu rập"
             >
               <LayoutGrid className="size-3.5" />
-              <span className="hidden 2xl:inline">Thư viện mẫu</span>
+              <span className="hidden min-[1820px]:inline">Thư viện mẫu</span>
             </Link>
           </div>
         </div>
 
-        {/* Right Controls: Panel Toggles + 2D/3D Switcher + Primary Actions (single non-duplicated set) */}
-        <div className="flex items-center gap-1.5 shrink-0">
-          {/* Toggle Left Parameters Drawer (2) */}
+        {/* Right Controls: Panel Toggles + 2D/3D Switcher + Primary Actions */}
+        <div className="flex items-center gap-1 xl:gap-1.5 shrink-0">
+          {/* Toggle Left Parameters Drawer */}
           <Button
             variant="outline"
             size="sm"
             onClick={() => setParamsOpen((v) => !v)}
             className={cn(
-              "h-8 gap-1.5 px-2.5 text-xs font-semibold whitespace-nowrap",
+              "h-8 gap-1 px-2 text-xs font-semibold whitespace-nowrap",
               paramsOpen
                 ? "border-indigo-300 bg-indigo-50 text-[#4F46E5]"
                 : "border-[#E2E8F0] bg-white text-slate-700 hover:bg-slate-50"
@@ -494,7 +667,7 @@ export function CadStudio({
             title="Ẩn/hiện bảng thông số thiết kế (kéo mép phải để chỉnh độ rộng)"
           >
             <SlidersHorizontal className="size-3.5" />
-            <span>Thông số</span>
+            <span className="hidden min-[1120px]:inline">Thông số</span>
           </Button>
 
           {/* 2D / Split / 3D Simulation Switcher */}
@@ -503,7 +676,7 @@ export function CadStudio({
               type="button"
               onClick={() => setViewMode("2d")}
               className={cn(
-                "inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-semibold transition-all cursor-pointer whitespace-nowrap",
+                "inline-flex items-center gap-1 rounded-md px-1.5 xl:px-2 py-1 text-xs font-semibold transition-all cursor-pointer whitespace-nowrap",
                 viewMode === "2d"
                   ? "bg-white text-[#4F46E5] shadow-2xs"
                   : "text-slate-600 hover:text-[#0F172A]"
@@ -516,7 +689,7 @@ export function CadStudio({
               type="button"
               onClick={() => setViewMode("split")}
               className={cn(
-                "hidden sm:inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-semibold transition-all cursor-pointer whitespace-nowrap",
+                "hidden sm:inline-flex items-center gap-1 rounded-md px-1.5 xl:px-2 py-1 text-xs font-semibold transition-all cursor-pointer whitespace-nowrap",
                 viewMode === "split"
                   ? "bg-white text-[#4F46E5] shadow-2xs"
                   : "text-slate-600 hover:text-[#0F172A]"
@@ -529,7 +702,7 @@ export function CadStudio({
               type="button"
               onClick={() => setViewMode("3d")}
               className={cn(
-                "inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-semibold transition-all cursor-pointer whitespace-nowrap",
+                "inline-flex items-center gap-1 rounded-md px-1.5 xl:px-2 py-1 text-xs font-semibold transition-all cursor-pointer whitespace-nowrap",
                 viewMode === "3d"
                   ? "bg-[#4F46E5] text-white shadow-2xs"
                   : "text-slate-600 hover:text-[#0F172A]"
@@ -540,13 +713,13 @@ export function CadStudio({
             </button>
           </div>
 
-          {/* On-demand Grading & Pieces Drawer Trigger (3 — hidden from fixed layout) */}
+          {/* On-demand Grading & Pieces Drawer Trigger */}
           <Button
             variant="outline"
             size="sm"
             onClick={() => setInspectorOpen((v) => !v)}
             className={cn(
-              "h-8 gap-1.5 px-2.5 text-xs font-semibold whitespace-nowrap",
+              "h-8 gap-1 px-2 text-xs font-semibold whitespace-nowrap",
               inspectorOpen
                 ? "border-indigo-300 bg-indigo-50 text-[#4F46E5]"
                 : "border-[#E2E8F0] bg-white text-slate-700 hover:bg-slate-50"
@@ -554,90 +727,201 @@ export function CadStudio({
             title="Mở bảng bước nhảy size & chi tiết mảnh rập"
           >
             <Layers className="size-3.5" />
-            <span className="hidden lg:inline">Nhảy size &amp; Mảnh</span>
-            <span className="lg:hidden">Size</span>
+            <span className="hidden lg:inline">
+              Nhảy size
+              <span className="hidden min-[1720px]:inline"> &amp; Mảnh</span>
+            </span>
           </Button>
 
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={() => setCloudModalOpen(true)}
-            className="h-8 gap-1 px-2 border-[#E2E8F0] bg-white text-slate-700 hover:bg-slate-50 hover:text-[#4F46E5] text-xs font-semibold whitespace-nowrap"
-            title={
-              activeCloudPatternName
-                ? `Đang mở: ${activeCloudPatternName} — Bấm để lưu hoặc mở rập Cloud`
-                : "Lưu rập lên Cloud / Mở rập đã lưu"
-            }
-          >
-            <Cloud className="size-3.5 text-[#4F46E5]" />
-            <span className="hidden xl:inline">Lưu rập</span>
-          </Button>
-
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={() => {
-              if (!isPro) {
-                openUpgradeModal("Phóng rập & Số hóa ảnh 2D");
-                return;
+          {/* Direct Workflow Buttons on Wide Laptops & Desktops (>= 1340px) */}
+          <div className="hidden min-[1340px]:flex items-center gap-1 xl:gap-1.5">
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => setCloudModalOpen(true)}
+              className="h-8 gap-1 px-2 border-[#E2E8F0] bg-white text-slate-700 hover:bg-slate-50 hover:text-[#4F46E5] text-xs font-semibold whitespace-nowrap"
+              title={
+                activeCloudPatternName
+                  ? `Đang mở: ${activeCloudPatternName} — Bấm để lưu hoặc mở rập Cloud`
+                  : "Lưu rập lên Cloud / Mở rập đã lưu"
               }
-              setDigitizerModalOpen(true);
-            }}
-            className="h-8 gap-1 px-2 border-indigo-300 bg-indigo-50/80 text-[#4F46E5] hover:bg-indigo-100/80 text-xs font-semibold whitespace-nowrap"
-            title={
-              isPro
-                ? "Phóng rập 1:1 từ ảnh chụp 2D"
-                : "Tính năng Gói Pro — Bấm để xem quyền lợi & liên hệ nâng cấp"
-            }
-          >
-            <ScanLine className="size-3.5" />
-            <span>Phóng ảnh</span>
-            {!isPro && <Lock className="size-3 opacity-75" />}
-          </Button>
+            >
+              <Cloud className="size-3.5 text-[#4F46E5]" />
+              <span className="hidden 2xl:inline">Lưu rập</span>
+            </Button>
 
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={() => {
-              if (!isPro) {
-                openUpgradeModal("Kiểm rập QC toàn màn hình (/audit)");
-                return;
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => {
+                if (!isPro) {
+                  openUpgradeModal("Phóng rập & Số hóa ảnh 2D");
+                  return;
+                }
+                setDigitizerModalOpen(true);
+              }}
+              className="h-8 gap-1 px-2 border-indigo-300 bg-indigo-50/80 text-[#4F46E5] hover:bg-indigo-100/80 text-xs font-semibold whitespace-nowrap"
+              title={
+                isPro
+                  ? "Phóng rập 1:1 từ ảnh chụp 2D"
+                  : "Tính năng Gói Pro — Bấm để xem quyền lợi & liên hệ nâng cấp"
               }
-              handleOpenAuditPage();
-            }}
-            className="h-8 gap-1 px-2 border-amber-300 bg-amber-50/80 text-amber-900 hover:bg-amber-100/80 text-xs font-semibold whitespace-nowrap"
-            title={
-              isPro
-                ? "Mở trang Kiểm rập QC toàn màn hình (/audit) — Hỗ trợ Excel .xlsx/.xls & 20+ size"
-                : "Tính năng Gói Pro — Bấm để xem quyền lợi & liên hệ nâng cấp"
-            }
-          >
-            <ClipboardCheck className="size-3.5" />
-            <span>Kiểm rập</span>
-            {!isPro && <Lock className="size-3 opacity-75" />}
-          </Button>
+            >
+              <ScanLine className="size-3.5" />
+              <span>Phóng ảnh</span>
+              {!isPro && <Lock className="size-3 opacity-75" />}
+            </Button>
 
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={() => {
-              if (!isPro) {
-                openUpgradeModal("Giác sơ đồ cắt tự động (/marker)");
-                return;
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => {
+                if (!isPro) {
+                  openUpgradeModal("Kiểm rập QC toàn màn hình (/audit)");
+                  return;
+                }
+                handleOpenAuditPage();
+              }}
+              className="h-8 gap-1 px-2 border-amber-300 bg-amber-50/80 text-amber-900 hover:bg-amber-100/80 text-xs font-semibold whitespace-nowrap"
+              title={
+                isPro
+                  ? "Mở trang Kiểm rập QC toàn màn hình (/audit) — Hỗ trợ Excel .xlsx/.xls & 20+ size"
+                  : "Tính năng Gói Pro — Bấm để xem quyền lợi & liên hệ nâng cấp"
               }
-              handleOpenMarkerPage();
-            }}
-            className="h-8 gap-1 px-2 border-emerald-300 bg-emerald-50/70 text-emerald-800 hover:bg-emerald-100/80 text-xs font-semibold whitespace-nowrap"
-            title={
-              isPro
-                ? "Mở trang Giác sơ đồ toàn màn hình (/marker)"
-                : "Tính năng Gói Pro — Bấm để xem quyền lợi & liên hệ nâng cấp"
-            }
-          >
-            <Scissors className="size-3.5" />
-            <span>Giác sơ đồ</span>
-            {!isPro && <Lock className="size-3 opacity-75" />}
-          </Button>
+            >
+              <ClipboardCheck className="size-3.5" />
+              <span>Kiểm rập</span>
+              {!isPro && <Lock className="size-3 opacity-75" />}
+            </Button>
+
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => {
+                if (!isPro) {
+                  openUpgradeModal("Giác sơ đồ cắt tự động (/marker)");
+                  return;
+                }
+                handleOpenMarkerPage();
+              }}
+              className="h-8 gap-1 px-2 border-emerald-300 bg-emerald-50/70 text-emerald-800 hover:bg-emerald-100/80 text-xs font-semibold whitespace-nowrap"
+              title={
+                isPro
+                  ? "Mở trang Giác sơ đồ toàn màn hình (/marker)"
+                  : "Tính năng Gói Pro — Bấm để xem quyền lợi & liên hệ nâng cấp"
+              }
+            >
+              <Scissors className="size-3.5" />
+              <span>Giác sơ đồ</span>
+              {!isPro && <Lock className="size-3 opacity-75" />}
+            </Button>
+          </div>
+
+          {/* Compact Tools Dropdown for Narrow Windows / 1280px Laptops / Tablets (< 1340px) */}
+          <div ref={toolsMenuRef} className="relative min-[1340px]:hidden">
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => setToolsMenuOpen((v) => !v)}
+              className={cn(
+                "h-8 gap-1 px-2 text-xs font-semibold whitespace-nowrap",
+                toolsMenuOpen
+                  ? "border-indigo-300 bg-indigo-50 text-[#4F46E5]"
+                  : "border-[#E2E8F0] bg-white text-slate-700 hover:bg-slate-50"
+              )}
+              title="Công cụ CAD (Lưu Cloud, Phóng ảnh, Kiểm rập, Giác sơ đồ)"
+            >
+              <Wrench className="size-3.5 text-[#4F46E5]" />
+              <span className="hidden sm:inline">Công cụ</span>
+              <ChevronDown className="size-3 text-slate-400" />
+            </Button>
+
+            {toolsMenuOpen && (
+              <div className="absolute right-0 mt-1.5 w-56 rounded-xl border border-[#E2E8F0] bg-white p-1.5 shadow-xl z-50 space-y-0.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setToolsMenuOpen(false);
+                    setCloudModalOpen(true);
+                  }}
+                  className="flex w-full items-center justify-between rounded-lg px-2.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-100 cursor-pointer"
+                >
+                  <span className="inline-flex items-center gap-2">
+                    <Cloud className="size-3.5 text-[#4F46E5]" />
+                    Lưu / Mở rập Cloud
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setToolsMenuOpen(false);
+                    if (!isPro) {
+                      openUpgradeModal("Phóng rập & Số hóa ảnh 2D");
+                      return;
+                    }
+                    setDigitizerModalOpen(true);
+                  }}
+                  className="flex w-full items-center justify-between rounded-lg px-2.5 py-2 text-xs font-semibold text-[#4F46E5] hover:bg-indigo-50 cursor-pointer"
+                >
+                  <span className="inline-flex items-center gap-2">
+                    <ScanLine className="size-3.5" />
+                    Phóng rập từ ảnh 1:1
+                  </span>
+                  {!isPro && <Lock className="size-3 opacity-75" />}
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setToolsMenuOpen(false);
+                    if (!isPro) {
+                      openUpgradeModal("Kiểm rập QC toàn màn hình (/audit)");
+                      return;
+                    }
+                    handleOpenAuditPage();
+                  }}
+                  className="flex w-full items-center justify-between rounded-lg px-2.5 py-2 text-xs font-semibold text-amber-900 hover:bg-amber-50 cursor-pointer"
+                >
+                  <span className="inline-flex items-center gap-2">
+                    <ClipboardCheck className="size-3.5 text-amber-700" />
+                    Kiểm rập QC (/audit)
+                  </span>
+                  {!isPro && <Lock className="size-3 opacity-75" />}
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setToolsMenuOpen(false);
+                    if (!isPro) {
+                      openUpgradeModal("Giác sơ đồ cắt tự động (/marker)");
+                      return;
+                    }
+                    handleOpenMarkerPage();
+                  }}
+                  className="flex w-full items-center justify-between rounded-lg px-2.5 py-2 text-xs font-semibold text-emerald-800 hover:bg-emerald-50 cursor-pointer"
+                >
+                  <span className="inline-flex items-center gap-2">
+                    <Scissors className="size-3.5 text-emerald-700" />
+                    Giác sơ đồ (/marker)
+                  </span>
+                  {!isPro && <Lock className="size-3 opacity-75" />}
+                </button>
+
+                <div className="my-1 border-t border-slate-100" />
+
+                <Link
+                  href="/templates"
+                  onClick={() => setToolsMenuOpen(false)}
+                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-xs font-medium text-slate-600 hover:bg-slate-100"
+                >
+                  <LayoutGrid className="size-3.5 text-slate-500" />
+                  Thư viện mẫu rập
+                </Link>
+              </div>
+            )}
+          </div>
 
           <Button
             size="sm"
@@ -648,7 +932,7 @@ export function CadStudio({
               }
               setExportModalOpen(true);
             }}
-            className="h-8 gap-1 px-2.5 text-xs whitespace-nowrap"
+            className="h-8 gap-1 px-2 xl:px-2.5 text-xs whitespace-nowrap"
             title={
               isPro
                 ? "Xuất file sản xuất AAMA DXF, HPGL PLT, PDF A0/A4 & Tech Pack"
@@ -675,8 +959,8 @@ export function CadStudio({
           >
             <div className="flex-1 min-w-0 min-h-0 overflow-hidden">
               <ParameterPanel
-                templateId={template.id}
-                schema={template.schema}
+                templateId={activeMasterTemplate ? `master:${activeMasterTemplate.id}` : template.id}
+                schema={activeSchema}
                 values={params}
                 baseSize={baseSize}
                 sizeList={sizeList}
@@ -733,6 +1017,46 @@ export function CadStudio({
 
         {/* Center Full-Width Interactive 2D Drafting Canvas & Realtime 3D Garment Simulation */}
         <main className="flex flex-1 flex-col min-w-0 min-h-0 overflow-hidden">
+          {activeMasterTemplate && !digitizedPattern && (
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-emerald-200 bg-emerald-50/90 px-3.5 py-1.5 text-xs text-emerald-950">
+              <div className="flex items-center gap-2 min-w-0">
+                <span className="inline-flex items-center gap-1 rounded bg-emerald-700 px-1.5 py-0.5 font-mono text-[10px] font-bold text-white">
+                  RẬP GỐC CHUẨN
+                </span>
+                <span className="font-semibold truncate">
+                  {activeMasterTemplate.name} ({activeMasterTemplate.code})
+                </span>
+                <span className="hidden sm:inline font-mono text-[10.5px] text-emerald-800">
+                  • {baseEntry.geometry.pieces.length} mảnh • {grading.sizes.length} size ({grading.sizes[0]}–{grading.sizes[grading.sizes.length - 1]}) • Chỉnh thông số bên trái rồi bấm Export
+                </span>
+              </div>
+              <div className="flex items-center gap-1.5 shrink-0">
+                {!paramsOpen && (
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={() => setParamsOpen(true)}
+                    className="h-6 px-2 text-[10.5px] bg-white border-emerald-300 text-emerald-800"
+                  >
+                    Mở bảng thông số
+                  </Button>
+                )}
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => {
+                    setActiveMasterTemplate(null);
+                    setParams(template.getDefaultParams());
+                    requestAnimationFrame(() => canvasRef.current?.fitAll());
+                  }}
+                  className="h-6 px-2 text-[10.5px] text-slate-600 hover:text-rose-600"
+                >
+                  <X className="size-3" />
+                  Đóng rập gốc
+                </Button>
+              </div>
+            </div>
+          )}
           {digitizedPattern && (
             <div className="flex flex-wrap items-center justify-between gap-2 border-b border-indigo-200 bg-indigo-50/90 px-3.5 py-1.5 text-xs text-indigo-950">
               <div className="flex items-center gap-2 min-w-0">
@@ -873,48 +1197,36 @@ export function CadStudio({
 
       {/* Pattern vs Tech Pack Spec QC Audit Modal ("Kiểm tra khớp rập vs bảng thông số") */}
       <SpecAuditModal
-        key={`${digitizedPattern ? digitizedPattern.styleCode : template.id}-${grading.sizes.join(",")}`}
+        key={`${activeStyleCode}-${grading.sizes.join(",")}`}
         open={specAuditModalOpen}
         onOpenChange={setSpecAuditModalOpen}
         templateId={template.id}
-        templateName={
-          digitizedPattern
-            ? `${digitizedPattern.styleName} (${digitizedPattern.styleCode})`
-            : `${template.name} (${template.englishName})`
-        }
+        templateName={activeDisplayName}
         grading={grading}
         onApplyParamAdjustments={handleBulkParams}
       />
 
       {/* Industrial Export & Tech Pack Modal */}
       <ExportModal
-        key={`export-${grading.sizes.join(",")}-${grading.baseSize}`}
+        key={`export-${activeStyleCode}-${grading.sizes.join(",")}-${grading.baseSize}`}
         open={exportModalOpen}
         onOpenChange={setExportModalOpen}
         templateId={template.id}
-        templateName={
-          digitizedPattern
-            ? `${digitizedPattern.styleName} (${digitizedPattern.styleCode})`
-            : `${template.name} (${template.englishName})`
-        }
+        templateName={activeDisplayName}
         params={params}
         grading={grading}
         gradingOverrides={gradingOverrides}
         initialSizes={layers.nestedGrading ? visibleSizes : [grading.baseSize]}
-        isCustomDigitized={Boolean(digitizedPattern)}
+        isCustomDigitized={Boolean(digitizedPattern || activeMasterTemplate)}
       />
 
       {/* Printable A4 Workshop Production Worksheet / Sewing Job Sheet */}
       <WorkOrderModal
-        key={digitizedPattern ? digitizedPattern.styleCode : template.id}
+        key={activeStyleCode}
         open={workOrderModalOpen}
         onOpenChange={setWorkOrderModalOpen}
         templateId={template.id}
-        templateName={
-          digitizedPattern
-            ? `${digitizedPattern.styleName} (${digitizedPattern.styleCode})`
-            : `${template.name} (${template.englishName})`
-        }
+        templateName={activeDisplayName}
         params={params}
         grading={grading}
       />

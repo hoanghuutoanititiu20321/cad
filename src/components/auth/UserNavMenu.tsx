@@ -86,20 +86,28 @@ export function UserNavMenu({ compact = false }: UserNavMenuProps) {
       <button
         type="button"
         onClick={() => setOpen((v) => !v)}
+        title={`${user.fullName} (${isAdmin ? "Quản trị viên" : planMeta.name})`}
         className={cn(
-          "inline-flex items-center gap-1.5 rounded-lg border border-[#E2E8F0] bg-white text-xs font-semibold text-[#0F172A] transition-colors hover:bg-slate-50 cursor-pointer whitespace-nowrap",
-          compact ? "h-8 px-2" : "h-9 px-2.5"
+          "inline-flex items-center gap-1.5 rounded-lg border border-[#E2E8F0] bg-white text-xs font-semibold text-[#0F172A] transition-colors hover:bg-slate-50 cursor-pointer whitespace-nowrap shrink-0",
+          compact ? "h-8 px-1.5" : "h-9 px-2.5"
         )}
       >
-        <span className="flex size-5 items-center justify-center rounded-full bg-indigo-100 text-[10px] font-bold text-[#4F46E5]">
+        <span className="flex size-5 shrink-0 items-center justify-center rounded-full bg-indigo-100 text-[10px] font-bold text-[#4F46E5]">
           {user.fullName.charAt(0).toUpperCase()}
         </span>
-        <span className="hidden sm:inline max-w-[110px] truncate">
+        <span
+          className={cn(
+            "truncate",
+            compact
+              ? "hidden min-[1680px]:inline max-w-[104px]"
+              : "hidden sm:inline max-w-[110px]"
+          )}
+        >
           {user.fullName}
         </span>
         <span
           className={cn(
-            "rounded border px-1.5 py-0.5 text-[10px] font-bold leading-none",
+            "rounded border px-1.5 py-0.5 text-[10px] font-bold leading-none shrink-0",
             isAdmin
               ? "border-amber-300 bg-amber-50 text-amber-800"
               : planMeta.badgeClass
@@ -107,7 +115,7 @@ export function UserNavMenu({ compact = false }: UserNavMenuProps) {
         >
           {isAdmin ? "ADMIN" : planMeta.shortLabel}
         </span>
-        <ChevronDown className="size-3 text-slate-400" />
+        <ChevronDown className="size-3 shrink-0 text-slate-400" />
       </button>
 
       {open && (

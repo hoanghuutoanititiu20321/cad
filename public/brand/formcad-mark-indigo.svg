@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120" fill="none">
+  <rect width="120" height="120" rx="26" fill="#4F46E5"/>
+  <g transform="translate(14, 14) scale(0.7666666666666667)">
+  <!-- Sweeping Bezier Pattern Cut Line -->
+  <path d="M 18 96 C 64 96, 96 64, 96 18" stroke="#FFFFFF" stroke-width="6.2" stroke-linecap="butt" fill="none"/>
+  <!-- Fine Parallel Dashed Seam Allowance -->
+  <path d="M 55 103 C 75 96, 94 77, 102 56" stroke="#E0E7FF" stroke-width="3.8" stroke-linecap="butt" stroke-dasharray="4.2 4.6" fill="none"/>
+  <!-- Back Shear Blade (split cleanly around crossing for true transparent gap) -->
+  <g transform="translate(50, 50) rotate(135)">
+    <path d="M -33 -7.4 L -11.8 -7.4 L -11.8 7.4 L -33 7.4 Z" fill="#C7D2FE"/>
+    <path d="M 11.8 -7.3 C 23.5 -6.8, 33.5 -3.8, 42 0 C 33.5 3.8, 23.5 6.8, 11.8 7.3 Z" fill="#C7D2FE"/>
+  </g>
+  <!-- Front Cutting Shear Blade (with true transparent pivot cutout via evenodd) -->
+  <g transform="translate(50, 50) rotate(45)">
+    <path d="M -34 -7.6 L 4 -7.6 C 21 -7.6, 35 -4.2, 47 0.5 C 35 5.2, 21 7.6, 4 7.6 L -34 7.6 Z M 4 0 A 4 4 0 1 0 -4 0 A 4 4 0 1 0 4 0 Z" fill="#FFFFFF" fill-rule="evenodd"/>
+    
+  </g>
+  </g>
+</svg>

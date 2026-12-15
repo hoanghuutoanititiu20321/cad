@@ -41,27 +41,80 @@ function approxPolyArea(pts: Point2D[]): number {
 }
 
 /**
- * PIECE 1 & 2: Full symmetric Knit Top Front (V-Neck) & Back Bodice
+ * Compute exact armhole curve arc length for a given armholeDepthMm on Front or Back bodice.
+ */
+function measureBodiceArmholeArcMm(
+  halfChest: number,
+  halfShoulder: number,
+  shoulderSlopeMm: number,
+  armholeDepthMm: number,
+  isFront: boolean
+): number {
+  const pSh = pt(halfShoulder, shoulderSlopeMm);
+  const pMid = pt(
+    roundMm(halfShoulder - (isFront ? 14 : 6)),
+    roundMm(shoulderSlopeMm + (armholeDepthMm - shoulderSlopeMm) * 0.56)
+  );
+  const pPit = pt(halfChest, armholeDepthMm);
+  const segs = catmullRomChainToBeziers([pSh, pMid, pPit], 0.34);
+  return computePathPerimeter({
+    id: "tmp-arm-solve",
+    kind: "sew",
+    closed: false,
+    segments: [{ type: "M", to: pSh }, ...segs],
+  });
+}
+
+/**
+ * Binary-search the exact shared armholeDepthMm so that Front Armhole + Back Armhole === targetArmholeMm (0.01 mm exact!).
+ */
+function solveArmholeDepthMm(
+  halfChest: number,
+  halfShoulder: number,
+  shoulderSlopeMm: number,
+  targetArmholeMm: number
+): number {
+  let lo = Math.max(125, shoulderSlopeMm + 90);
+  let hi = Math.max(340, targetArmholeMm * 0.72);
+  const evalTotal = (d: number) =>
+    measureBodiceArmholeArcMm(halfChest, halfShoulder, shoulderSlopeMm, d, true) +
+    measureBodiceArmholeArcMm(halfChest, halfShoulder, shoulderSlopeMm, d, false);
+
+  if (evalTotal(lo) >= targetArmholeMm) return roundMm(lo);
+  if (evalTotal(hi) <= targetArmholeMm) return roundMm(hi);
+  for (let i = 0; i < 18; i++) {
+    const mid = (lo + hi) * 0.5;
+    if (evalTotal(mid) < targetArmholeMm) lo = mid;
+    else hi = mid;
+  }
+  return roundMm((lo + hi) * 0.5);
+}
+
+/**
+ * PIECE 1 & 2: Full symmetric Knit Top Front (V-Neck or Crew Neck) & Back Bodice
  */
 function buildTopBodicePiece(
   p: KnitLoungeSetParams,
   isFront: boolean,
   centerX: number,
   topY: number,
+  armholeDepthMm: number,
   options?: KnitLoungeGeometryOptions
 ): { piece: PatternPiece; armholeHalfMm: number; neckHalfMm: number } {
   const sa = roundMm(p.seamAllowance * 10);
   const hemSa = roundMm(p.hemAllowance * 10);
   const autoSmooth = options?.autoSmooth ?? true;
+  const isCrew = p.neckStyle === "crew-neck";
 
   const halfChest = roundMm((p.chest * 10) / 4);
   const halfWaist = roundMm(halfChest * 0.94); // gentle relaxed waist ease
   const halfHem = roundMm(halfChest * 1.02);
   const halfShoulder = roundMm((p.shoulder * 10) / 2);
-  const halfNeckW = roundMm(Math.max(78, p.shoulder * 10 * 0.215));
-  const neckDropMm = isFront ? roundMm(p.vNeckDrop * 10) : 24;
+  const halfNeckW = roundMm(Math.max(76, p.shoulder * 10 * (isCrew ? 0.21 : 0.215)));
+  const neckDropMm = isFront
+    ? roundMm((isCrew ? p.crewNeckDrop : p.vNeckDrop) * 10)
+    : 24;
   const shoulderSlopeMm = 26;
-  const armholeDepthMm = roundMm(Math.max(195, halfChest * 0.88));
   const bodyLenMm = roundMm(p.topLength * 10);
   const waistY = roundMm(topY + bodyLenMm * 0.62);
   const armY = roundMm(topY + armholeDepthMm);
@@ -98,33 +151,48 @@ function buildTopBodicePiece(
     : [{ type: "L", to: pWaistL }, { type: "L", to: pArmPitL }];
   const armLSegs = catmullRomChainToBeziers([pArmPitL, pArmMidL, pShL], 0.34);
 
-  // V-neck (slight graceful curve) for Front vs Round scoop for Back
-  const neckLToCenter: PathSegment = isFront
+  // Front V-Neck (pointed drop) vs Front Crew Neck (smooth U-round tangent at CF) vs Back shallow round scoop
+  const isFrontV = isFront && !isCrew;
+  const neckLToCenter: PathSegment = isFrontV
     ? {
         type: "C",
         cp1: pt(roundMm(pHspL.x + halfNeckW * 0.36), roundMm(topY + neckDropMm * 0.44)),
         cp2: pt(roundMm(centerX - halfNeckW * 0.2), roundMm(topY + neckDropMm * 0.82)),
         to: pNeckCenter,
       }
-    : {
-        type: "C",
-        cp1: pt(roundMm(pHspL.x + halfNeckW * 0.25), roundMm(topY + neckDropMm)),
-        cp2: pt(roundMm(centerX - halfNeckW * 0.4), roundMm(topY + neckDropMm)),
-        to: pNeckCenter,
-      };
-  const neckCenterToR: PathSegment = isFront
+    : isFront
+      ? {
+          type: "C",
+          cp1: pt(roundMm(pHspL.x + halfNeckW * 0.08), roundMm(topY + neckDropMm * 0.72)),
+          cp2: pt(roundMm(centerX - halfNeckW * 0.56), roundMm(topY + neckDropMm)),
+          to: pNeckCenter,
+        }
+      : {
+          type: "C",
+          cp1: pt(roundMm(pHspL.x + halfNeckW * 0.25), roundMm(topY + neckDropMm)),
+          cp2: pt(roundMm(centerX - halfNeckW * 0.4), roundMm(topY + neckDropMm)),
+          to: pNeckCenter,
+        };
+  const neckCenterToR: PathSegment = isFrontV
     ? {
         type: "C",
         cp1: pt(roundMm(centerX + halfNeckW * 0.2), roundMm(topY + neckDropMm * 0.82)),
         cp2: pt(roundMm(pHspR.x - halfNeckW * 0.36), roundMm(topY + neckDropMm * 0.44)),
         to: pHspR,
       }
-    : {
-        type: "C",
-        cp1: pt(roundMm(centerX + halfNeckW * 0.4), roundMm(topY + neckDropMm)),
-        cp2: pt(roundMm(pHspR.x - halfNeckW * 0.25), roundMm(topY + neckDropMm)),
-        to: pHspR,
-      };
+    : isFront
+      ? {
+          type: "C",
+          cp1: pt(roundMm(centerX + halfNeckW * 0.56), roundMm(topY + neckDropMm)),
+          cp2: pt(roundMm(pHspR.x - halfNeckW * 0.08), roundMm(topY + neckDropMm * 0.72)),
+          to: pHspR,
+        }
+      : {
+          type: "C",
+          cp1: pt(roundMm(centerX + halfNeckW * 0.4), roundMm(topY + neckDropMm)),
+          cp2: pt(roundMm(pHspR.x - halfNeckW * 0.25), roundMm(topY + neckDropMm)),
+          to: pHspR,
+        };
 
   const sewPath: VectorPath = {
     id: isFront ? "e312-top-f-sew" : "e312-top-b-sew",
@@ -165,32 +233,46 @@ function buildTopBodicePiece(
     closed: true,
     segments: [
       { type: "M", to: cutHspL },
-      isFront
+      isFrontV
         ? {
             type: "C",
             cp1: pt(roundMm(cutHspL.x + halfNeckW * 0.36), roundMm(topY + neckDropMm * 0.44 - sa * 0.6)),
             cp2: pt(roundMm(centerX - halfNeckW * 0.2), roundMm(topY + neckDropMm * 0.82 - sa * 0.6)),
             to: cutNeckC,
           }
-        : {
-            type: "C",
-            cp1: pt(roundMm(cutHspL.x + halfNeckW * 0.25), roundMm(cutNeckC.y)),
-            cp2: pt(roundMm(centerX - halfNeckW * 0.4), roundMm(cutNeckC.y)),
-            to: cutNeckC,
-          },
-      isFront
+        : isFront
+          ? {
+              type: "C",
+              cp1: pt(roundMm(cutHspL.x + halfNeckW * 0.08), roundMm(topY + neckDropMm * 0.72 - sa * 0.6)),
+              cp2: pt(roundMm(centerX - halfNeckW * 0.56), roundMm(cutNeckC.y)),
+              to: cutNeckC,
+            }
+          : {
+              type: "C",
+              cp1: pt(roundMm(cutHspL.x + halfNeckW * 0.25), roundMm(cutNeckC.y)),
+              cp2: pt(roundMm(centerX - halfNeckW * 0.4), roundMm(cutNeckC.y)),
+              to: cutNeckC,
+            },
+      isFrontV
         ? {
             type: "C",
             cp1: pt(roundMm(centerX + halfNeckW * 0.2), roundMm(topY + neckDropMm * 0.82 - sa * 0.6)),
             cp2: pt(roundMm(cutHspR.x - halfNeckW * 0.36), roundMm(topY + neckDropMm * 0.44 - sa * 0.6)),
             to: cutHspR,
           }
-        : {
-            type: "C",
-            cp1: pt(roundMm(centerX + halfNeckW * 0.4), roundMm(cutNeckC.y)),
-            cp2: pt(roundMm(cutHspR.x - halfNeckW * 0.25), roundMm(cutNeckC.y)),
-            to: cutHspR,
-          },
+        : isFront
+          ? {
+              type: "C",
+              cp1: pt(roundMm(centerX + halfNeckW * 0.56), roundMm(cutNeckC.y)),
+              cp2: pt(roundMm(cutHspR.x - halfNeckW * 0.08), roundMm(topY + neckDropMm * 0.72 - sa * 0.6)),
+              to: cutHspR,
+            }
+          : {
+              type: "C",
+              cp1: pt(roundMm(centerX + halfNeckW * 0.4), roundMm(cutNeckC.y)),
+              cp2: pt(roundMm(cutHspR.x - halfNeckW * 0.25), roundMm(cutNeckC.y)),
+              to: cutHspR,
+            },
       { type: "L", to: cutArmRPts[0] },
       ...catmullRomChainToBeziers(cutArmRPts, 0.34),
       ...(autoSmooth
@@ -261,8 +343,16 @@ function buildTopBodicePiece(
   const piece: PatternPiece = {
     id,
     code: isFront ? "TOP-FRT" : "TOP-BCK",
-    name: isFront ? "Thân trước áo cổ tim (E312)" : "Thân sau áo bộ (E312)",
-    englishName: isFront ? "V-Neck Knit Top Front" : "Knit Top Back",
+    name: isFront
+      ? isCrew
+        ? "Thân trước áo cổ tròn (E312)"
+        : "Thân trước áo cổ tim (E312)"
+      : "Thân sau áo bộ (E312)",
+    englishName: isFront
+      ? isCrew
+        ? "Crew-Neck Knit Top Front"
+        : "V-Neck Knit Top Front"
+      : "Knit Top Back",
     cutQuantity: 1,
     cutNote: "Cắt ×1 (Cut 1 — Mở đối xứng)",
     material: "self",
@@ -295,6 +385,14 @@ function buildTopBodicePiece(
         label: `1/2 Ngực = ${roundCm(p.chest / 2, 1)} cm`,
         kind: "linear",
         offsetMm: 0,
+      },
+      {
+        id: `${id}-dim-armhole`,
+        from: pShR,
+        to: pArmPitR,
+        label: `${isFront ? "Nách TT" : "Nách TS"} = ${roundCm(armholeHalfMm / 10, 1)} cm`,
+        kind: "linear",
+        offsetMm: -34,
       },
     ],
     labelAnchor: pt(centerX, roundMm(waistY - 35)),
@@ -331,8 +429,35 @@ function buildSleevePiece(
   const hemSa = roundMm(p.hemAllowance * 10);
 
   const sleeveLenMm = roundMm(p.sleeveLength * 10);
-  const capH = roundMm(Math.max(115, targetArmholeFullMm * 0.29));
-  const halfBicep = roundMm(Math.max(140, targetArmholeFullMm * 0.37));
+  // Calibrate sleeve cap curve length to match exact Armhole Perimeter + 1.2 cm knit sleeve ease!
+  const targetCapArcMm = targetArmholeFullMm + 12;
+  const evalCapArc = (scale: number) => {
+    const ch = Math.max(95, targetArmholeFullMm * 0.27 * scale);
+    const hb = Math.max(120, targetArmholeFullMm * 0.365 * scale);
+    const pts = [
+      pt(centerX - hb, topY + ch),
+      pt(centerX - hb * 0.56, topY + ch * 0.44),
+      pt(centerX, topY),
+      pt(centerX + hb * 0.56, topY + ch * 0.44),
+      pt(centerX + hb, topY + ch),
+    ];
+    return computePathPerimeter({
+      id: "tmp-slv-cap",
+      kind: "sew",
+      closed: false,
+      segments: [{ type: "M", to: pts[0] }, ...catmullRomChainToBeziers(pts, 0.34)],
+    });
+  };
+  let sLo = 0.72;
+  let sHi = 1.45;
+  for (let i = 0; i < 16; i++) {
+    const mid = (sLo + sHi) * 0.5;
+    if (evalCapArc(mid) < targetCapArcMm) sLo = mid;
+    else sHi = mid;
+  }
+  const capScale = (sLo + sHi) * 0.5;
+  const capH = roundMm(Math.max(95, targetArmholeFullMm * 0.27 * capScale));
+  const halfBicep = roundMm(Math.max(120, targetArmholeFullMm * 0.365 * capScale));
   const halfCuff = roundMm((p.cuffOpening * 10) / 2);
 
   const pTop = pt(centerX, topY);
@@ -346,6 +471,14 @@ function buildSleevePiece(
 
   const capPts = [pBicepL, pCapMidL, pTop, pCapMidR, pBicepR];
   const capSegs = catmullRomChainToBeziers(capPts, 0.34);
+  const sleeveCapArcMm = roundMm(
+    computePathPerimeter({
+      id: "tmp-slv-cap-final",
+      kind: "sew",
+      closed: false,
+      segments: [{ type: "M", to: pBicepL }, ...capSegs],
+    })
+  );
 
   const sewPath: VectorPath = {
     id: "e312-slv-sew",
@@ -421,6 +554,14 @@ function buildSleevePiece(
     },
     dimensions: [
       {
+        id: "e312-dim-slv-cap",
+        from: pBicepL,
+        to: pBicepR,
+        label: `Đầu tay = ${roundCm(sleeveCapArcMm / 10, 1)} cm`,
+        kind: "linear",
+        offsetMm: -34,
+      },
+      {
         id: "e312-dim-slv",
         from: pCuffL,
         to: pCuffR,
@@ -447,18 +588,23 @@ function buildSleevePiece(
 }
 
 /**
- * PIECE 4: Contrast V-Neck Binding & Bow-Tie Ribbon (TOP-BND — Material Group P: Vải phối!)
+ * PIECE 4: Neck Trim — Contrast V-Neck Bow Binding OR Crew-Neck Ribbed Neckband
  */
 function buildNeckBowBindingPiece(
   totalNeckPerimeterMm: number,
+  neckStyle: KnitLoungeSetParams["neckStyle"],
   sa: number,
   centerX: number,
   topY: number
 ): PatternPiece {
-  // Half-neck binding + 32 cm bow tie extension each side (Cut ×2)
-  const tieExtMm = 320;
-  const lenMm = roundMm(totalNeckPerimeterMm * 0.5 + tieExtMm);
-  const stripW = 36; // folded 1.8 cm contrast trim
+  const isCrew = neckStyle === "crew-neck";
+  // Crew neck: 1× stretch-calibrated circular rib neckband (88% of neck perimeter, 4.0 cm unfold = 2.0 cm finished)
+  // V-Neck: 2× half-neck binding + 32 cm bow tie extension each side
+  const tieExtMm = isCrew ? 0 : 320;
+  const lenMm = isCrew
+    ? roundMm(totalNeckPerimeterMm * 0.88)
+    : roundMm(totalNeckPerimeterMm * 0.5 + tieExtMm);
+  const stripW = isCrew ? 40 : 36;
   const xL = roundMm(centerX - lenMm / 2);
   const xR = roundMm(centerX + lenMm / 2);
   const yB = roundMm(topY + stripW);
@@ -492,15 +638,21 @@ function buildNeckBowBindingPiece(
   const bbox = computePathsBoundingBox([cutPath]);
   return {
     id: "e312-neck-bow",
-    code: "TOP-BND",
-    name: "Viền cổ tim & Dây nơ phối (E312)",
-    englishName: "Contrast V-Neck Binding & Tie",
-    cutQuantity: 2,
-    cutNote: "Cắt ×2 (Cut 2 — Vải phối)",
+    code: isCrew ? "TOP-NK" : "TOP-BND",
+    name: isCrew
+      ? "Bo cổ tròn thun gập đôi (E312)"
+      : "Viền cổ tim & Dây nơ phối (E312)",
+    englishName: isCrew
+      ? "Crew Neck Rib Band"
+      : "Contrast V-Neck Binding & Tie",
+    cutQuantity: isCrew ? 1 : 2,
+    cutNote: isCrew
+      ? "Cắt ×1 (Cut 1 — Bo cổ 88% co giãn)"
+      : "Cắt ×2 (Cut 2 — Vải phối)",
     material: "self",
-    materialCode: "P",
-    fabricGroup: "Vải phối Viền cổ / Nơ (P)",
-    displayColor: "#F5F0E6",
+    materialCode: isCrew ? "C" : "P",
+    fabricGroup: isCrew ? "Vải chính / Bo cổ (C)" : "Vải phối Viền cổ / Nơ (P)",
+    displayColor: isCrew ? undefined : "#F5F0E6",
     sewPaths: [sewPath],
     cutPaths: [cutPath],
     internalPaths: [
@@ -514,27 +666,50 @@ function buildNeckBowBindingPiece(
         ],
       },
     ],
-    notches: [
-      {
-        id: "e312-bnd-n-tie",
-        point: pt(roundMm(xR - tieExtMm), yB),
-        cutPoint: pt(roundMm(xR - tieExtMm), yB + sa),
-        angle: -Math.PI / 2,
-        depth: 4,
-        style: "slit",
-        label: "Điểm tách dây nơ cổ tim",
-      },
-    ],
+    notches: isCrew
+      ? [
+          {
+            id: "e312-nk-cf",
+            point: pt(centerX, yB),
+            cutPoint: pt(centerX, yB + sa),
+            angle: -Math.PI / 2,
+            depth: 4,
+            style: "slit",
+            label: "Giữa cổ trước (CF)",
+          },
+        ]
+      : [
+          {
+            id: "e312-bnd-n-tie",
+            point: pt(roundMm(xR - tieExtMm), yB),
+            cutPoint: pt(roundMm(xR - tieExtMm), yB + sa),
+            angle: -Math.PI / 2,
+            depth: 4,
+            style: "slit",
+            label: "Điểm tách dây nơ cổ tim",
+          },
+        ],
     grainline: {
       start: pt(roundMm(centerX - lenMm * 0.35), roundMm(topY + stripW / 2)),
       end: pt(roundMm(centerX + lenMm * 0.35), roundMm(topY + stripW / 2)),
       label: "Canh sợi ngang viền",
     },
-    dimensions: [],
+    dimensions: [
+      {
+        id: "e312-dim-nk",
+        from: pt(xL, yB),
+        to: pt(xR, yB),
+        label: isCrew
+          ? `Bo cổ = ${roundCm(lenMm / 10, 1)} cm (88% vòng cổ ${roundCm(totalNeckPerimeterMm / 10, 1)} cm)`
+          : `Viền + Nơ = ${roundCm(lenMm / 10, 1)} cm`,
+        kind: "linear",
+        offsetMm: 28,
+      },
+    ],
     labelAnchor: pt(centerX, roundMm(topY + stripW / 2)),
     keyPoints: [
       { id: "bnd-kp1", code: "NB1", label: "Đầu viền", point: pt(xL, topY) },
-      { id: "bnd-kp2", code: "NB2", label: "Đầu dây nơ", point: pt(xR, topY) },
+      { id: "bnd-kp2", code: "NB2", label: isCrew ? "Cuối bo cổ" : "Đầu dây nơ", point: pt(xR, topY) },
     ],
     bbox,
     metrics: {
@@ -1042,10 +1217,15 @@ export function generateKnitLoungeSetGeometry(
   const p = parseKnitLoungeSetParams(rawParams);
   const sa = roundMm(p.seamAllowance * 10);
 
+  // Solve exact armholeDepthMm so Front Armhole + Back Armhole === p.armhole * 10 (0.01 mm exact!)
+  const halfChest = roundMm((p.chest * 10) / 4);
+  const halfShoulder = roundMm((p.shoulder * 10) / 2);
+  const armholeDepthMm = solveArmholeDepthMm(halfChest, halfShoulder, 26, p.armhole * 10);
+
   // ROW 1: Top Front, Top Back, Long Sleeve
-  const topF = buildTopBodicePiece(p, true, 0, 0, options);
+  const topF = buildTopBodicePiece(p, true, 0, 0, armholeDepthMm, options);
   const backCenterX = roundMm(topF.piece.bbox.maxX + topF.piece.bbox.width * 0.5 + 110);
-  const topB = buildTopBodicePiece(p, false, backCenterX, 0, options);
+  const topB = buildTopBodicePiece(p, false, backCenterX, 0, armholeDepthMm, options);
 
   const fullArmholeMm = topF.armholeHalfMm + topB.armholeHalfMm;
   const fullNeckMm = 2 * (topF.neckHalfMm + topB.neckHalfMm);
@@ -1053,7 +1233,7 @@ export function generateKnitLoungeSetGeometry(
   const slvCenterX = roundMm(topB.piece.bbox.maxX + 260);
   const sleevePiece = buildSleevePiece(p, slvCenterX, 0, fullArmholeMm, options);
 
-  // ROW 2: Lounge Pants Front, Lounge Pants Back (+4.0 cm shift), Elastic Waistband, Contrast V-Neck Bow, Side Pockets
+  // ROW 2: Lounge Pants Front, Lounge Pants Back (+4.0 cm shift), Elastic Waistband, Neck Trim, Side Pockets
   const row2TopY =
     options?.row2AnchorY ??
     roundMm(Math.max(topF.piece.bbox.maxY, topB.piece.bbox.maxY, sleevePiece.bbox.maxY) + 340);
@@ -1069,6 +1249,7 @@ export function generateKnitLoungeSetGeometry(
   const wbPiece = buildElasticWaistbandPiece(p, exactPantWaistMm, auxX, auxTopY);
   const bndPiece = buildNeckBowBindingPiece(
     fullNeckMm,
+    p.neckStyle,
     sa,
     auxX,
     roundMm(wbPiece.bbox.maxY + 70)
@@ -1105,7 +1286,10 @@ export function generateKnitLoungeSetGeometry(
     {
       id: "e312-top-chest",
       symbol: "1/2 Ngực Áo",
-      label: "Bản rộng thân áo E312 dáng vừa (Cổ tim nơ)",
+      label:
+        p.neckStyle === "crew-neck"
+          ? "Bản rộng thân áo E312 dáng vừa (Cổ tròn)"
+          : "Bản rộng thân áo E312 dáng vừa (Cổ tim nơ)",
       expression: "chest / 2",
       substitution: `${p.chest} / 2`,
       valueCm: roundCm(p.chest / 2, 1),
@@ -1114,9 +1298,9 @@ export function generateKnitLoungeSetGeometry(
     {
       id: "e312-armhole",
       symbol: "Vòng nách",
-      label: "Tổng chu vi vòng nách khớp đầu tay dài",
-      expression: "Nách trước + Nách sau",
-      substitution: `${roundCm(topF.armholeHalfMm / 10, 1)} + ${roundCm(topB.armholeHalfMm / 10, 1)} cm`,
+      label: "Tổng vòng nách (Nách trước + Nách sau) khớp đầu tay dài (+1.2 cm cầm)",
+      expression: "Nách trước + Nách sau = armhole",
+      substitution: `${roundCm(topF.armholeHalfMm / 10, 1)} + ${roundCm(topB.armholeHalfMm / 10, 1)} = ${roundCm(fullArmholeMm / 10, 1)} cm`,
       valueCm: roundCm(fullArmholeMm / 10, 1),
       valueMm: roundMm(fullArmholeMm),
     },

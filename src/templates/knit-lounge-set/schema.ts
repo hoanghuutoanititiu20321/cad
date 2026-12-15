@@ -4,14 +4,19 @@ import type { ParamValues, TemplateSchema } from "@/lib/cad/types";
  * MẪU E312 — RẬP ĐỒ BỘ THUN NỮ DÁNG VỪA (Women's Knit Loungewear / Pajama Set)
  * Áo cổ chữ V phối viền dây nơ tay dài + Quần suông cạp chun lưng (Chồm sau +4 cm chuẩn)
  */
+export type KnitNeckStyle = "v-neck" | "crew-neck";
+
 export interface KnitLoungeSetParams {
-  // Top (Áo cổ tim tay dài)
+  // Top (Áo bộ thun tay dài — Cổ tim V hoặc Cổ tròn)
+  neckStyle: KnitNeckStyle;
   chest: number; // Vòng ngực áo thành phẩm (cm)
   shoulder: number; // Rộng vai (cm)
+  armhole: number; // Tổng vòng nách (Front + Back Armhole Perimeter, cm)
   topLength: number; // Dài áo từ đỉnh vai HSP (cm)
   sleeveLength: number; // Dài tay áo (cm)
   cuffOpening: number; // Vòng cửa tay (cm)
   vNeckDrop: number; // Hạ cổ tim trước (cm)
+  crewNeckDrop: number; // Hạ cổ tròn trước (cm)
   // Pants (Quần suông cạp chun)
   waist: number; // Vòng lưng quần kéo giãn vừa (cm)
   hip: number; // Vòng mông quần thành phẩm (cm)
@@ -33,10 +38,12 @@ export const E312_PRESETS = {
     values: {
       chest: 96,
       shoulder: 39,
+      armhole: 44,
       topLength: 62,
       sleeveLength: 56,
       cuffOpening: 22,
       vNeckDrop: 16.5,
+      crewNeckDrop: 9.5,
       waist: 76,
       hip: 100,
       thigh: 60,
@@ -52,10 +59,12 @@ export const E312_PRESETS = {
     values: {
       chest: 92,
       shoulder: 37.5,
+      armhole: 42,
       topLength: 60,
       sleeveLength: 54.5,
       cuffOpening: 21,
       vNeckDrop: 16,
+      crewNeckDrop: 9,
       waist: 72,
       hip: 96,
       thigh: 57.5,
@@ -71,10 +80,12 @@ export const E312_PRESETS = {
     values: {
       chest: 100,
       shoulder: 40.5,
+      armhole: 46,
       topLength: 64,
       sleeveLength: 57.5,
       cuffOpening: 23,
       vNeckDrop: 17,
+      crewNeckDrop: 10,
       waist: 80,
       hip: 104,
       thigh: 62.5,
@@ -90,10 +101,12 @@ export const E312_PRESETS = {
     values: {
       chest: 106,
       shoulder: 42,
+      armhole: 48.5,
       topLength: 66,
       sleeveLength: 58.5,
       cuffOpening: 24,
       vNeckDrop: 17.5,
+      crewNeckDrop: 10.5,
       waist: 86,
       hip: 110,
       thigh: 66,
@@ -109,8 +122,8 @@ export const knitLoungeSetSchema: TemplateSchema = {
   groups: [
     {
       id: "top-specs",
-      title: "Thông số Áo cổ tim tay dài (E312 Top)",
-      description: "Dáng vừa mặc nhà (Cotton thun / Borip co giãn 2–4 chiều)",
+      title: "Thông số Áo bộ tay dài (E312 Top)",
+      description: "Hỗ trợ chọn Cổ chữ V hoặc Cổ tròn • Dáng vừa Cotton thun / Borip",
     },
     {
       id: "pant-specs",
@@ -124,6 +137,18 @@ export const knitLoungeSetSchema: TemplateSchema = {
     },
   ],
   fields: [
+    {
+      key: "neckStyle",
+      type: "select",
+      group: "top-specs",
+      label: "Kiểu cổ áo (Neckline Style)",
+      shortLabel: "Kiểu cổ",
+      defaultValue: "v-neck",
+      options: [
+        { value: "v-neck", label: "Cổ chữ V phối dây nơ (V-Neck)" },
+        { value: "crew-neck", label: "Cổ tròn bo cổ thun (Round / Crew Neck)" },
+      ],
+    },
     {
       key: "chest",
       type: "number",
@@ -145,6 +170,19 @@ export const knitLoungeSetSchema: TemplateSchema = {
       defaultValue: 39,
       min: 33,
       max: 52,
+      step: 0.5,
+      unit: "cm",
+    },
+    {
+      key: "armhole",
+      type: "number",
+      group: "top-specs",
+      label: "Vòng nách áo (Armhole Perimeter)",
+      shortLabel: "Vòng nách",
+      description: "Tổng vòng nách thân trước + thân sau (tự động khớp đầu tay dài)",
+      defaultValue: 44,
+      min: 34,
+      max: 58,
       step: 0.5,
       unit: "cm",
     },
@@ -193,6 +231,19 @@ export const knitLoungeSetSchema: TemplateSchema = {
       defaultValue: 16.5,
       min: 10,
       max: 24,
+      step: 0.5,
+      unit: "cm",
+    },
+    {
+      key: "crewNeckDrop",
+      type: "number",
+      group: "top-specs",
+      label: "Sâu cổ tròn trước (Crew Neck Drop)",
+      shortLabel: "Sâu cổ tròn",
+      description: "Áp dụng khi chọn Kiểu cổ = Cổ tròn (Round / Crew Neck)",
+      defaultValue: 9.5,
+      min: 6.5,
+      max: 15,
       step: 0.5,
       unit: "cm",
     },
@@ -320,12 +371,15 @@ export const knitLoungeSetSchema: TemplateSchema = {
 
 export function parseKnitLoungeSetParams(raw: ParamValues): KnitLoungeSetParams {
   return {
+    neckStyle: raw.neckStyle === "crew-neck" ? "crew-neck" : "v-neck",
     chest: Math.min(132, Math.max(80, Number(raw.chest ?? 96))),
     shoulder: Math.min(52, Math.max(33, Number(raw.shoulder ?? 39))),
+    armhole: Math.min(58, Math.max(34, Number(raw.armhole ?? 44))),
     topLength: Math.min(78, Math.max(48, Number(raw.topLength ?? 62))),
     sleeveLength: Math.min(68, Math.max(20, Number(raw.sleeveLength ?? 56))),
     cuffOpening: Math.min(36, Math.max(16, Number(raw.cuffOpening ?? 22))),
     vNeckDrop: Math.min(24, Math.max(10, Number(raw.vNeckDrop ?? 16.5))),
+    crewNeckDrop: Math.min(15, Math.max(6.5, Number(raw.crewNeckDrop ?? 9.5))),
     waist: Math.min(120, Math.max(60, Number(raw.waist ?? 76))),
     hip: Math.min(140, Math.max(82, Number(raw.hip ?? 100))),
     thigh: Math.min(84, Math.max(46, Number(raw.thigh ?? 60))),

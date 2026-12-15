@@ -15,6 +15,7 @@ import { parseKnitLoungeSetParams } from "./schema";
 export const E312_GRADE_RULES = {
   chestStepCm: 4.0,
   shoulderStepCm: 1.5,
+  armholeStepCm: 2.0,
   topLengthStepCm: 2.0,
   sleeveStepCm: 1.5,
   waistStepCm: 4.0,
@@ -75,6 +76,7 @@ export function generateKnitLoungeSetGrading(
     const step = SIZE_INDEX[def.code] - baseIdx;
     const chest = roundCm(Math.max(80, base.chest + step * girthStep), 1);
     const shoulder = roundCm(Math.max(33, base.shoulder + step * shoulderStep), 1);
+    const armhole = roundCm(Math.max(34, base.armhole + step * E312_GRADE_RULES.armholeStepCm), 1);
     const topLength = roundCm(Math.max(48, base.topLength + step * lengthStep), 1);
     const sleeveLength = roundCm(Math.max(20, base.sleeveLength + step * sleeveStep), 1);
     const waist = roundCm(Math.max(60, base.waist + step * girthStep), 1);
@@ -88,6 +90,7 @@ export function generateKnitLoungeSetGrading(
       ...rawBaseParams,
       chest,
       shoulder,
+      armhole,
       topLength,
       sleeveLength,
       waist,
@@ -123,6 +126,7 @@ export function generateKnitLoungeSetGrading(
         pieceArcHemCm: pantLength,
         chestCm: chest,
         shoulderCm: shoulder,
+        armholeHalfCm: roundCm(armhole / 2, 1),
         bodyLengthCm: topLength,
         sleeveLengthCm: sleeveLength,
         hipCm: hip,

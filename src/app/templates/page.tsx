@@ -13,6 +13,7 @@ import {
 import { Logo } from "@/components/brand/Logo";
 import { UpgradeTriggerButton } from "@/components/auth/UpgradeTriggerButton";
 import { UserNavMenu } from "@/components/auth/UserNavMenu";
+import { MasterTemplatesShowcase } from "@/components/templates/MasterTemplatesShowcase";
 import { TemplateThumbnail } from "@/components/templates/TemplateThumbnail";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -248,6 +249,9 @@ export default function TemplatesPage() {
             </div>
           </div>
         </section>
+
+        {/* Admin-Uploaded Master Pattern Library ("Kho Rập Gốc Chuẩn") */}
+        <MasterTemplatesShowcase />
 
         {/* Service Tiers Section (Clean Copy — Consultation & Activation Flow) */}
         <section

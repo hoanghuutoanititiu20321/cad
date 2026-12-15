@@ -159,6 +159,27 @@ CREATE TABLE IF NOT EXISTS site_settings (
   value TEXT NOT NULL,
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+
+CREATE TABLE IF NOT EXISTS master_templates (
+  id TEXT PRIMARY KEY,
+  code TEXT NOT NULL,
+  name TEXT NOT NULL,
+  english_name TEXT NOT NULL,
+  category TEXT NOT NULL,
+  description TEXT NOT NULL DEFAULT '',
+  base_size TEXT NOT NULL DEFAULT 'M',
+  sizes JSONB NOT NULL,
+  spec_fields JSONB NOT NULL,
+  dxf_pieces_by_size JSONB NOT NULL,
+  spec_table_rows JSONB,
+  is_published BOOLEAN NOT NULL DEFAULT TRUE,
+  created_by TEXT REFERENCES users(id) ON DELETE SET NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_master_templates_published ON master_templates (is_published);
+CREATE INDEX IF NOT EXISTS idx_master_templates_code ON master_templates (code);
 `;
 
 async function seedDefaults(db: AppDb): Promise<void> {

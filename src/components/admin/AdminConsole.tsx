@@ -11,6 +11,7 @@ import {
   Clock,
   Crown,
   Download,
+  FolderPlus,
   KeyRound,
   Laptop,
   Loader2,
@@ -50,9 +51,10 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { MasterTemplatesManager } from "./MasterTemplatesManager";
 import { cn } from "@/lib/utils";
 
-type AdminTab = "overview" | "requests" | "users" | "settings";
+type AdminTab = "overview" | "requests" | "users" | "masters" | "settings";
 
 interface OverviewStats {
   totalUsers: number;
@@ -181,10 +183,10 @@ export function AdminConsole() {
     resetPassword: "",
   });
 
-  const showToast = (type: "ok" | "err", text: string) => {
+  const showToast = useCallback((type: "ok" | "err", text: string) => {
     setToast({ type, text });
     window.setTimeout(() => setToast(null), 4000);
-  };
+  }, []);
 
   const loadAll = useCallback(async () => {
     setBusy(true);
@@ -533,6 +535,12 @@ export function AdminConsole() {
                 label: "Quản lý Tài khoản",
                 icon: Users,
                 count: usersList.length,
+              },
+              {
+                id: "masters",
+                label: "Kho Rập Gốc (Nạp Mẫu)",
+                icon: FolderPlus,
+                count: null,
               },
               {
                 id: "settings",
@@ -1013,7 +1021,10 @@ export function AdminConsole() {
           </div>
         )}
 
-        {/* TAB 4: CONTACT SETTINGS */}
+        {/* TAB 4: MASTER PATTERN LIBRARY PORTAL */}
+        {tab === "masters" && <MasterTemplatesManager onToast={showToast} />}
+
+        {/* TAB 5: CONTACT SETTINGS */}
         {tab === "settings" && (
           <div className="max-w-2xl rounded-2xl border border-[#E2E8F0] bg-white p-6 shadow-2xs space-y-5">
             <div>

@@ -100,11 +100,21 @@ export function ImageDigitizerModal({
 
   const [imageUrl, setImageUrl] = useState<string | null>(null);
   const [imageData, setImageData] = useState<ImageData | null>(null);
-  const [imgSize, setImgSize] = useState<{ w: number; h: number }>({ w: 800, h: 600 });
+  const [imgSize, setImgSize] = useState<{ w: number; h: number }>({
+    w: 800,
+    h: 600,
+  });
   const [sourceLabel, setSourceLabel] = useState<string>("");
 
-  const [roi, setRoi] = useState<NormalizedRect>({ x: 0.02, y: 0.02, w: 0.96, h: 0.96 });
-  const [options, setOptions] = useState<DigitizeOptions>(DEFAULT_DIGITIZE_OPTIONS);
+  const [roi, setRoi] = useState<NormalizedRect>({
+    x: 0.02,
+    y: 0.02,
+    w: 0.96,
+    h: 0.96,
+  });
+  const [options, setOptions] = useState<DigitizeOptions>(
+    DEFAULT_DIGITIZE_OPTIONS,
+  );
   const [canvasMode, setCanvasMode] = useState<CanvasMode>("crop");
   const [showSourceImage, setShowSourceImage] = useState(true);
   const [sidebarTab, setSidebarTab] = useState<"setup" | "pieces">("setup");
@@ -120,7 +130,9 @@ export function ImageDigitizerModal({
   // Manual Trace / Digitize state (Đồ viền ngoài & Đồ đường nội vi)
   const [tracePoints, setTracePoints] = useState<Point2D[]>([]);
   const [traceCursor, setTraceCursor] = useState<Point2D | null>(null);
-  const [manualTracedPieces, setManualTracedPieces] = useState<ExtractedRawPiece[]>([]);
+  const [manualTracedPieces, setManualTracedPieces] = useState<
+    ExtractedRawPiece[]
+  >([]);
   const [manualInternalsByPiece, setManualInternalsByPiece] = useState<
     Record<string, Point2D[][]>
   >({});
@@ -135,7 +147,9 @@ export function ImageDigitizerModal({
   } | null>(null);
 
   // 1:1 Scaling mode: either 2-point ruler OR reference piece target height
-  const [calMode, setCalMode] = useState<"piece-ref" | "two-point">("piece-ref");
+  const [calMode, setCalMode] = useState<"piece-ref" | "two-point">(
+    "piece-ref",
+  );
   const [refPieceId, setRefPieceId] = useState<string>("");
   const [refTargetHeightCm, setRefTargetHeightCm] = useState<number>(95);
   const [rulerRealLengthCm, setRulerRealLengthCm] = useState<number>(95);
@@ -156,7 +170,12 @@ export function ImageDigitizerModal({
       Partial<
         Pick<
           ExtractedRawPiece,
-          "enabled" | "name" | "code" | "cutQuantity" | "materialCode" | "unfoldEdge"
+          | "enabled"
+          | "name"
+          | "code"
+          | "cutQuantity"
+          | "materialCode"
+          | "unfoldEdge"
         >
       >
     >
@@ -169,7 +188,10 @@ export function ImageDigitizerModal({
     const img = new Image();
     img.crossOrigin = "anonymous";
     img.onload = () => {
-      const scale = Math.min(1, MAX_PROCESS_DIM / Math.max(img.naturalWidth, img.naturalHeight));
+      const scale = Math.min(
+        1,
+        MAX_PROCESS_DIM / Math.max(img.naturalWidth, img.naturalHeight),
+      );
       const w = Math.max(40, Math.round(img.naturalWidth * scale));
       const h = Math.max(40, Math.round(img.naturalHeight * scale));
       const offscreen = document.createElement("canvas");
@@ -202,7 +224,9 @@ export function ImageDigitizerModal({
       setPan({ x: 0, y: 0 });
     };
     img.onerror = () => {
-      setLoadError("Không thể đọc file ảnh. Vui lòng chọn ảnh PNG, JPG hoặc WebP hợp lệ.");
+      setLoadError(
+        "Không thể đọc file ảnh. Vui lòng chọn ảnh PNG, JPG hoặc WebP hợp lệ.",
+      );
     };
     img.src = url;
   }, []);
@@ -222,7 +246,7 @@ export function ImageDigitizerModal({
           cleanBase
             .toUpperCase()
             .replace(/[^A-Z0-9]+/g, "-")
-            .slice(0, 16) || "IMG-CAD-01"
+            .slice(0, 16) || "IMG-CAD-01",
         );
         loadImageFromUrl(reader.result, file.name);
       }
@@ -254,12 +278,16 @@ export function ImageDigitizerModal({
   // Live visual preview of sharpened/enhanced image when "Làm nét ảnh mờ" is toggled ON!
   const displayImageUrl = useMemo(() => {
     if (!imageUrl) return null;
-    if (!options.enhanceImage || !imageData || typeof document === "undefined") {
+    if (
+      !options.enhanceImage ||
+      !imageData ||
+      typeof document === "undefined"
+    ) {
       return imageUrl;
     }
     const enhanced = enhancePatternImageData(
       imageData,
-      options.sharpenStrength ?? 1.2
+      options.sharpenStrength ?? 1.2,
     );
     const c = document.createElement("canvas");
     c.width = enhanced.width;
@@ -296,7 +324,7 @@ export function ImageDigitizerModal({
     const exact = enabled.find((p) => p.id === refPieceId);
     if (exact) return exact;
     return enabled.reduce((best, curr) =>
-      curr.bboxPx.height > best.bboxPx.height ? curr : best
+      curr.bboxPx.height > best.bboxPx.height ? curr : best,
     );
   }, [pieces, refPieceId]);
 
@@ -310,11 +338,21 @@ export function ImageDigitizerModal({
     if (calMode === "two-point" && calPixelDist > 5 && rulerRealLengthCm > 1) {
       return (rulerRealLengthCm * 10) / calPixelDist;
     }
-    if (effectiveRefPiece && effectiveRefPiece.bboxPx.height > 5 && refTargetHeightCm > 1) {
+    if (
+      effectiveRefPiece &&
+      effectiveRefPiece.bboxPx.height > 5 &&
+      refTargetHeightCm > 1
+    ) {
       return (refTargetHeightCm * 10) / effectiveRefPiece.bboxPx.height;
     }
     return 2.5;
-  }, [calMode, calPixelDist, effectiveRefPiece, refTargetHeightCm, rulerRealLengthCm]);
+  }, [
+    calMode,
+    calPixelDist,
+    effectiveRefPiece,
+    refTargetHeightCm,
+    rulerRealLengthCm,
+  ]);
 
   const activePieceCount = pieces.filter((p) => p.enabled).length;
 
@@ -337,26 +375,29 @@ export function ImageDigitizerModal({
   const clampPan = useCallback(
     (nextPan: Point2D, targetZoom: number): Point2D => {
       if (targetZoom <= 1.01) return { x: 0, y: 0 };
-      const maxX = (imgSize.w * 0.55) * (1 - 1 / targetZoom) + imgSize.w * 0.12;
-      const maxY = (imgSize.h * 0.55) * (1 - 1 / targetZoom) + imgSize.h * 0.12;
+      const maxX = imgSize.w * 0.55 * (1 - 1 / targetZoom) + imgSize.w * 0.12;
+      const maxY = imgSize.h * 0.55 * (1 - 1 / targetZoom) + imgSize.h * 0.12;
       return {
         x: Math.max(-maxX, Math.min(maxX, nextPan.x)),
         y: Math.max(-maxY, Math.min(maxY, nextPan.y)),
       };
     },
-    [imgSize.w, imgSize.h]
+    [imgSize.w, imgSize.h],
   );
 
   // Map pointer position to exact source-image pixel coords inside zoomed/panned SVG viewBox
   const clientToImgPx = (
     e: Pick<React.PointerEvent<SVGSVGElement>, "clientX" | "clientY">,
-    clampToImage = true
+    clampToImage = true,
   ): Point2D | null => {
     const svg = svgRef.current;
     if (!svg) return null;
     const rect = svg.getBoundingClientRect();
     if (rect.width <= 0 || rect.height <= 0) return null;
-    const scale = Math.min(rect.width / viewBoxRect.w, rect.height / viewBoxRect.h);
+    const scale = Math.min(
+      rect.width / viewBoxRect.w,
+      rect.height / viewBoxRect.h,
+    );
     const renderedW = viewBoxRect.w * scale;
     const renderedH = viewBoxRect.h * scale;
     const padX = (rect.width - renderedW) / 2;
@@ -368,8 +409,14 @@ export function ImageDigitizerModal({
     return { x: roundCm(x, 1), y: roundCm(y, 1) };
   };
 
-  const handleZoomBy = (factor: number, anchorClient?: { clientX: number; clientY: number }) => {
-    const nextZoom = Math.max(1, Math.min(6, Math.round(zoom * factor * 100) / 100));
+  const handleZoomBy = (
+    factor: number,
+    anchorClient?: { clientX: number; clientY: number },
+  ) => {
+    const nextZoom = Math.max(
+      1,
+      Math.min(6, Math.round(zoom * factor * 100) / 100),
+    );
     if (nextZoom <= 1.01) {
       setZoom(1);
       setPan({ x: 0, y: 0 });
@@ -384,7 +431,7 @@ export function ImageDigitizerModal({
             x: pan.x + (imgPt.x - (imgSize.w / 2 + pan.x)) * ratio,
             y: pan.y + (imgPt.y - (imgSize.h / 2 + pan.y)) * ratio,
           },
-          nextZoom
+          nextZoom,
         );
         setZoom(nextZoom);
         setPan(nextPan);
@@ -439,7 +486,7 @@ export function ImageDigitizerModal({
             mid.x >= p.bboxPx.minX &&
             mid.x <= p.bboxPx.maxX &&
             mid.y >= p.bboxPx.minY &&
-            mid.y <= p.bboxPx.maxY
+            mid.y <= p.bboxPx.maxY,
         ) ??
         pieces.find((p) => p.id === selectedPieceId) ??
         pieces.find((p) => p.enabled);
@@ -515,7 +562,10 @@ export function ImageDigitizerModal({
 
     if (panDragState && svgRef.current) {
       const rect = svgRef.current.getBoundingClientRect();
-      const scale = Math.min(rect.width / viewBoxRect.w, rect.height / viewBoxRect.h);
+      const scale = Math.min(
+        rect.width / viewBoxRect.w,
+        rect.height / viewBoxRect.h,
+      );
       const dxPx = (e.clientX - panDragState.clientX) / Math.max(0.05, scale);
       const dyPx = (e.clientY - panDragState.clientY) / Math.max(0.05, scale);
       setPan(
@@ -524,8 +574,8 @@ export function ImageDigitizerModal({
             x: panDragState.startPan.x - dxPx,
             y: panDragState.startPan.y - dyPx,
           },
-          zoom
-        )
+          zoom,
+        ),
       );
       return;
     }
@@ -569,7 +619,7 @@ export function ImageDigitizerModal({
     if (canvasMode === "knife" && knifeDragStart && knifeDragEnd) {
       const dist = Math.hypot(
         knifeDragEnd.x - knifeDragStart.x,
-        knifeDragEnd.y - knifeDragStart.y
+        knifeDragEnd.y - knifeDragStart.y,
       );
       if (dist >= 4) {
         const nextCut: KnifeCutLine = {
@@ -644,9 +694,14 @@ export function ImageDigitizerModal({
     patch: Partial<
       Pick<
         ExtractedRawPiece,
-        "enabled" | "name" | "code" | "cutQuantity" | "materialCode" | "unfoldEdge"
+        | "enabled"
+        | "name"
+        | "code"
+        | "cutQuantity"
+        | "materialCode"
+        | "unfoldEdge"
       >
-    >
+    >,
   ) => {
     setPieceEdits((prev) => ({
       ...prev,
@@ -675,7 +730,8 @@ export function ImageDigitizerModal({
                   Phóng Rập Từ Hình Ảnh 2D (1:1)
                 </DialogTitle>
                 <DialogDescription className="hidden xl:inline text-[11px] truncate">
-                  Tải hoặc dán (Ctrl+V) ảnh rập → Tách vector mượt → Phóng 1:1 &amp; Xuất DXF / PLT / A0
+                  Tải hoặc dán (Ctrl+V) ảnh rập → Tách vector mượt → Phóng 1:1
+                  &amp; Xuất DXF / PLT / A0
                 </DialogDescription>
               </div>
             </div>
@@ -704,7 +760,10 @@ export function ImageDigitizerModal({
                   setStyleName("Phóng rập — Đồ bộ E312");
                   setStyleCode("E312-IMG");
                   setRefTargetHeightCm(95);
-                  loadImageFromUrl("/samples/e312-sample.png", "Mẫu rập 2D E312");
+                  loadImageFromUrl(
+                    "/samples/e312-sample.png",
+                    "Mẫu rập 2D E312",
+                  );
                 }}
                 className="h-7 px-2.5 text-[11px] border-indigo-200 bg-indigo-50/70 text-[#4F46E5] hover:bg-indigo-100/70 font-semibold whitespace-nowrap"
               >
@@ -719,631 +778,675 @@ export function ImageDigitizerModal({
           {/* LEFT SIDEBAR: Collapsible Slim Controls & Extracted Pieces List */}
           {sidebarOpen ? (
             <div className="w-[295px] xl:w-[315px] shrink-0 border-r border-[#E2E8F0] bg-[#F8FAFC] flex flex-col min-h-0 overflow-hidden">
-            {/* Tabs: Setup vs Extracted Pieces */}
-            <div className="border-b border-[#E2E8F0] bg-white p-2.5">
-              <div className="grid grid-cols-2 gap-1 rounded-lg border border-[#E2E8F0] bg-slate-100 p-0.5">
-                <button
-                  type="button"
-                  onClick={() => setSidebarTab("setup")}
-                  className={cn(
-                    "inline-flex items-center justify-center gap-1.5 rounded-md py-1.5 text-[11px] font-semibold transition-all cursor-pointer",
-                    sidebarTab === "setup"
-                      ? "bg-white text-[#4F46E5] shadow-2xs"
-                      : "text-slate-600 hover:text-[#0F172A]"
-                  )}
-                >
-                  <SlidersHorizontal className="size-3.5" />
-                  Tách nét &amp; Tỷ lệ 1:1
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setSidebarTab("pieces")}
-                  className={cn(
-                    "inline-flex items-center justify-center gap-1.5 rounded-md py-1.5 text-[11px] font-semibold transition-all cursor-pointer",
-                    sidebarTab === "pieces"
-                      ? "bg-white text-[#4F46E5] shadow-2xs"
-                      : "text-slate-600 hover:text-[#0F172A]"
-                  )}
-                >
-                  <Layers className="size-3.5" />
-                  Mảnh đã tách ({activePieceCount})
-                </button>
-              </div>
-            </div>
-
-            <div className="flex-1 overflow-y-auto p-4 space-y-4">
-              {sidebarTab === "setup" ? (
-                <>
-                  {/* 1. Scale 1:1 Calibration */}
-                  <div className="space-y-2.5">
-                    <div className="flex items-center justify-between">
-                      <h3 className="text-xs font-bold uppercase tracking-wider text-slate-600">
-                        1. Hiệu chuẩn phóng tỷ lệ 1:1
-                      </h3>
-                      <span className="rounded bg-indigo-50 px-1.5 py-0.5 font-mono text-[10px] font-bold text-[#4F46E5]">
-                        {mmPerPixel.toFixed(2)} mm/px
-                      </span>
-                    </div>
-
-                    <div className="grid grid-cols-2 gap-1 rounded-lg border border-[#E2E8F0] bg-white p-1">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setCalMode("piece-ref");
-                          setCanvasMode("crop");
-                        }}
-                        className={cn(
-                          "rounded py-1.5 text-[10.5px] font-semibold transition-colors cursor-pointer",
-                          calMode === "piece-ref"
-                            ? "bg-[#4F46E5] text-white"
-                            : "text-slate-600 hover:bg-slate-50"
-                        )}
-                      >
-                        Theo chiều cao mảnh
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setCalMode("two-point");
-                          setCanvasMode("calibrate");
-                        }}
-                        className={cn(
-                          "rounded py-1.5 text-[10.5px] font-semibold transition-colors cursor-pointer",
-                          calMode === "two-point"
-                            ? "bg-amber-500 text-white"
-                            : "text-slate-600 hover:bg-slate-50"
-                        )}
-                      >
-                        Kéo thước 2 điểm
-                      </button>
-                    </div>
-
-                    {calMode === "piece-ref" ? (
-                      <div className="rounded-lg border border-[#E2E8F0] bg-white p-2.5 space-y-2">
-                        <div className="space-y-1">
-                          <Label className="text-[10.5px] text-slate-600">
-                            Chọn mảnh làm chuẩn phóng 1:1
-                          </Label>
-                          <select
-                            value={effectiveRefPiece?.id ?? ""}
-                            onChange={(e) => setRefPieceId(e.target.value)}
-                            className="h-8 w-full rounded-md border border-[#E2E8F0] bg-slate-50 px-2 text-xs font-semibold text-[#0F172A]"
-                          >
-                            {pieces
-                              .filter((p) => p.enabled)
-                              .map((p) => (
-                                <option key={p.id} value={p.id}>
-                                  {p.code} — {p.name} ({Math.round(p.bboxPx.height)} px cao)
-                                </option>
-                              ))}
-                          </select>
-                        </div>
-                        <div className="flex items-center justify-between gap-2">
-                          <Label className="text-[11px] font-medium">
-                            Chiều dài thực tế của mảnh (cm)
-                          </Label>
-                          <Input
-                            type="number"
-                            step={0.5}
-                            min={5}
-                            max={220}
-                            value={refTargetHeightCm}
-                            onChange={(e) =>
-                              setRefTargetHeightCm(
-                                Math.max(5, parseFloat(e.target.value) || 5)
-                              )
-                            }
-                            className="h-8 w-24 font-mono text-xs font-bold text-right"
-                          />
-                        </div>
-                        <p className="text-[10px] text-slate-500 leading-snug">
-                          VD: Dài quần thực tế = <strong>95 cm</strong> (hoặc dài áo = <strong>62 cm</strong>) → Tất cả mảnh còn lại tự động phóng đồng bộ đúng tỷ lệ 1:1.
-                        </p>
-                      </div>
-                    ) : (
-                      <div className="rounded-lg border border-amber-200 bg-amber-50/60 p-2.5 space-y-2">
-                        <div className="flex items-center justify-between text-[11px]">
-                          <span className="font-semibold text-amber-900">
-                            Đoạn thước đã kéo trên ảnh:
-                          </span>
-                          <span className="font-mono font-bold text-amber-800">
-                            {calPixelDist > 0 ? `${calPixelDist.toFixed(1)} px` : "Kéo 2 điểm →"}
-                          </span>
-                        </div>
-                        <div className="flex items-center justify-between gap-2">
-                          <Label className="text-[11px] font-medium text-amber-950">
-                            Chiều dài thực tế đoạn đó (cm)
-                          </Label>
-                          <Input
-                            type="number"
-                            step={0.5}
-                            min={5}
-                            max={220}
-                            value={rulerRealLengthCm}
-                            onChange={(e) =>
-                              setRulerRealLengthCm(
-                                Math.max(5, parseFloat(e.target.value) || 5)
-                              )
-                            }
-                            className="h-8 w-24 bg-white font-mono text-xs font-bold text-right"
-                          />
-                        </div>
-                        <p className="text-[10px] text-amber-900/80 leading-snug">
-                          Giữ chuột trái kéo từ điểm đầu đến điểm cuối trên mảnh rập (hoặc dọc thước kẻ chụp kèm rập).
-                        </p>
-                      </div>
+              {/* Tabs: Setup vs Extracted Pieces */}
+              <div className="border-b border-[#E2E8F0] bg-white p-2.5">
+                <div className="grid grid-cols-2 gap-1 rounded-lg border border-[#E2E8F0] bg-slate-100 p-0.5">
+                  <button
+                    type="button"
+                    onClick={() => setSidebarTab("setup")}
+                    className={cn(
+                      "inline-flex items-center justify-center gap-1.5 rounded-md py-1.5 text-[11px] font-semibold transition-all cursor-pointer",
+                      sidebarTab === "setup"
+                        ? "bg-white text-[#4F46E5] shadow-2xs"
+                        : "text-slate-600 hover:text-[#0F172A]",
                     )}
-                  </div>
+                  >
+                    <SlidersHorizontal className="size-3.5" />
+                    Tách nét &amp; Tỷ lệ 1:1
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setSidebarTab("pieces")}
+                    className={cn(
+                      "inline-flex items-center justify-center gap-1.5 rounded-md py-1.5 text-[11px] font-semibold transition-all cursor-pointer",
+                      sidebarTab === "pieces"
+                        ? "bg-white text-[#4F46E5] shadow-2xs"
+                        : "text-slate-600 hover:text-[#0F172A]",
+                    )}
+                  >
+                    <Layers className="size-3.5" />
+                    Mảnh đã tách ({activePieceCount})
+                  </button>
+                </div>
+              </div>
 
-                  {/* 2. Contour Extraction Fine-Tuning */}
-                  <div className="space-y-3 border-t border-[#E2E8F0] pt-3.5">
-                    <h3 className="text-xs font-bold uppercase tracking-wider text-slate-600">
-                      2. Tinh chỉnh tách nét Vector
-                    </h3>
-
-                    <div className="space-y-1.5">
-                      <div className="flex items-center justify-between text-[11px]">
-                        <Label className="text-[11px]">Ngưỡng tách nền (Threshold)</Label>
-                        <span className="font-mono font-bold text-[#4F46E5]">
-                          {options.threshold}
+              <div className="flex-1 overflow-y-auto p-4 space-y-4">
+                {sidebarTab === "setup" ? (
+                  <>
+                    {/* 1. Scale 1:1 Calibration */}
+                    <div className="space-y-2.5">
+                      <div className="flex items-center justify-between">
+                        <h3 className="text-xs font-bold uppercase tracking-wider text-slate-600">
+                          1. Hiệu chuẩn phóng tỷ lệ 1:1
+                        </h3>
+                        <span className="rounded bg-indigo-50 px-1.5 py-0.5 font-mono text-[10px] font-bold text-[#4F46E5]">
+                          {mmPerPixel.toFixed(2)} mm/px
                         </span>
                       </div>
-                      <Slider
-                        value={[options.threshold]}
-                        min={10}
-                        max={110}
-                        step={2}
-                        onValueChange={([v]) =>
-                          setOptions((o) => ({ ...o, threshold: v }))
-                        }
-                      />
-                    </div>
 
-                    <div className="space-y-1.5">
-                      <div className="flex items-center justify-between text-[11px]">
-                        <Label className="text-[11px]">Làm mịn đỉnh (Simplify px)</Label>
-                        <span className="font-mono font-bold text-[#4F46E5]">
-                          {options.simplifyPx.toFixed(1)} px
-                        </span>
-                      </div>
-                      <Slider
-                        value={[options.simplifyPx]}
-                        min={0.8}
-                        max={4.5}
-                        step={0.2}
-                        onValueChange={([v]) =>
-                          setOptions((o) => ({ ...o, simplifyPx: v }))
-                        }
-                      />
-                    </div>
-
-                    <div className="grid grid-cols-3 gap-1.5">
-                      <div className="space-y-1">
-                        <Label
-                          className="text-[10px] text-slate-500"
-                          title="Tự động tách 2 mảnh rập đặt sát nhau mà không làm co kích thước"
+                      <div className="grid grid-cols-2 gap-1 rounded-lg border border-[#E2E8F0] bg-white p-1">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setCalMode("piece-ref");
+                            setCanvasMode("crop");
+                          }}
+                          className={cn(
+                            "rounded py-1.5 text-[10.5px] font-semibold transition-colors cursor-pointer",
+                            calMode === "piece-ref"
+                              ? "bg-[#4F46E5] text-white"
+                              : "text-slate-600 hover:bg-slate-50",
+                          )}
                         >
-                          Tách khe (px)
-                        </Label>
-                        <Input
-                          type="number"
-                          min={0}
-                          max={3}
-                          value={options.separateGapPx}
-                          onChange={(e) =>
-                            setOptions((o) => ({
-                              ...o,
-                              separateGapPx: Math.max(
-                                0,
-                                Math.min(3, parseInt(e.target.value || "0", 10) || 0)
-                              ),
-                            }))
-                          }
-                          className="h-7 bg-white font-mono text-xs text-right"
-                        />
+                          Theo chiều cao mảnh
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setCalMode("two-point");
+                            setCanvasMode("calibrate");
+                          }}
+                          className={cn(
+                            "rounded py-1.5 text-[10.5px] font-semibold transition-colors cursor-pointer",
+                            calMode === "two-point"
+                              ? "bg-amber-500 text-white"
+                              : "text-slate-600 hover:bg-slate-50",
+                          )}
+                        >
+                          Kéo thước 2 điểm
+                        </button>
                       </div>
-                      <div className="space-y-1">
-                        <Label className="text-[10px] text-slate-500">
-                          Bù đứt (px)
-                        </Label>
-                        <Input
-                          type="number"
-                          min={0}
-                          max={4}
-                          value={options.closeGapPx}
-                          onChange={(e) =>
-                            setOptions((o) => ({
-                              ...o,
-                              closeGapPx: Math.max(
-                                0,
-                                Math.min(4, parseInt(e.target.value || "0", 10) || 0)
-                              ),
-                            }))
-                          }
-                          className="h-7 bg-white font-mono text-xs text-right"
-                        />
-                      </div>
-                      <div className="space-y-1">
-                        <Label className="text-[10px] text-slate-500">
-                          Lọc nhiễu (%)
-                        </Label>
-                        <Input
-                          type="number"
-                          step={0.1}
-                          min={0.05}
-                          max={5}
-                          value={options.minAreaPct}
-                          onChange={(e) =>
-                            setOptions((o) => ({
-                              ...o,
-                              minAreaPct: Math.max(
-                                0.05,
-                                parseFloat(e.target.value) || 0.2
-                              ),
-                            }))
-                          }
-                          className="h-7 bg-white font-mono text-xs text-right"
-                        />
-                      </div>
+
+                      {calMode === "piece-ref" ? (
+                        <div className="rounded-lg border border-[#E2E8F0] bg-white p-2.5 space-y-2">
+                          <div className="space-y-1">
+                            <Label className="text-[10.5px] text-slate-600">
+                              Chọn mảnh làm chuẩn phóng 1:1
+                            </Label>
+                            <select
+                              value={effectiveRefPiece?.id ?? ""}
+                              onChange={(e) => setRefPieceId(e.target.value)}
+                              className="h-8 w-full rounded-md border border-[#E2E8F0] bg-slate-50 px-2 text-xs font-semibold text-[#0F172A]"
+                            >
+                              {pieces
+                                .filter((p) => p.enabled)
+                                .map((p) => (
+                                  <option key={p.id} value={p.id}>
+                                    {p.code} — {p.name} (
+                                    {Math.round(p.bboxPx.height)} px cao)
+                                  </option>
+                                ))}
+                            </select>
+                          </div>
+                          <div className="flex items-center justify-between gap-2">
+                            <Label className="text-[11px] font-medium">
+                              Chiều dài thực tế của mảnh (cm)
+                            </Label>
+                            <Input
+                              type="number"
+                              step={0.5}
+                              min={5}
+                              max={220}
+                              value={refTargetHeightCm}
+                              onChange={(e) =>
+                                setRefTargetHeightCm(
+                                  Math.max(5, parseFloat(e.target.value) || 5),
+                                )
+                              }
+                              className="h-8 w-24 font-mono text-xs font-bold text-right"
+                            />
+                          </div>
+                          <p className="text-[10px] text-slate-500 leading-snug">
+                            VD: Dài quần thực tế = <strong>95 cm</strong> (hoặc
+                            dài áo = <strong>62 cm</strong>) → Tất cả mảnh còn
+                            lại tự động phóng đồng bộ đúng tỷ lệ 1:1.
+                          </p>
+                        </div>
+                      ) : (
+                        <div className="rounded-lg border border-amber-200 bg-amber-50/60 p-2.5 space-y-2">
+                          <div className="flex items-center justify-between text-[11px]">
+                            <span className="font-semibold text-amber-900">
+                              Đoạn thước đã kéo trên ảnh:
+                            </span>
+                            <span className="font-mono font-bold text-amber-800">
+                              {calPixelDist > 0
+                                ? `${calPixelDist.toFixed(1)} px`
+                                : "Kéo 2 điểm →"}
+                            </span>
+                          </div>
+                          <div className="flex items-center justify-between gap-2">
+                            <Label className="text-[11px] font-medium text-amber-950">
+                              Chiều dài thực tế đoạn đó (cm)
+                            </Label>
+                            <Input
+                              type="number"
+                              step={0.5}
+                              min={5}
+                              max={220}
+                              value={rulerRealLengthCm}
+                              onChange={(e) =>
+                                setRulerRealLengthCm(
+                                  Math.max(5, parseFloat(e.target.value) || 5),
+                                )
+                              }
+                              className="h-8 w-24 bg-white font-mono text-xs font-bold text-right"
+                            />
+                          </div>
+                          <p className="text-[10px] text-amber-900/80 leading-snug">
+                            Giữ chuột trái kéo từ điểm đầu đến điểm cuối trên
+                            mảnh rập (hoặc dọc thước kẻ chụp kèm rập).
+                          </p>
+                        </div>
+                      )}
                     </div>
 
-                    {(options.knifeCuts?.length ?? 0) > 0 && (
-                      <div className="flex items-center justify-between gap-2 rounded-lg border border-rose-200 bg-rose-50/70 px-2.5 py-1.5 text-[11px]">
-                        <span className="inline-flex items-center gap-1.5 font-semibold text-rose-700">
-                          <Scissors className="size-3.5" />
-                          Dao tách: {options.knifeCuts?.length} nét
-                        </span>
-                        <div className="flex items-center gap-1">
-                          <button
-                            type="button"
-                            onClick={() =>
+                    {/* 2. Contour Extraction Fine-Tuning */}
+                    <div className="space-y-3 border-t border-[#E2E8F0] pt-3.5">
+                      <h3 className="text-xs font-bold uppercase tracking-wider text-slate-600">
+                        2. Tinh chỉnh tách nét Vector
+                      </h3>
+
+                      <div className="space-y-1.5">
+                        <div className="flex items-center justify-between text-[11px]">
+                          <Label className="text-[11px]">
+                            Ngưỡng tách nền (Threshold)
+                          </Label>
+                          <span className="font-mono font-bold text-[#4F46E5]">
+                            {options.threshold}
+                          </span>
+                        </div>
+                        <Slider
+                          value={[options.threshold]}
+                          min={10}
+                          max={110}
+                          step={2}
+                          onValueChange={([v]) =>
+                            setOptions((o) => ({ ...o, threshold: v }))
+                          }
+                        />
+                      </div>
+
+                      <div className="space-y-1.5">
+                        <div className="flex items-center justify-between text-[11px]">
+                          <Label className="text-[11px]">
+                            Làm mịn đỉnh (Simplify px)
+                          </Label>
+                          <span className="font-mono font-bold text-[#4F46E5]">
+                            {options.simplifyPx.toFixed(1)} px
+                          </span>
+                        </div>
+                        <Slider
+                          value={[options.simplifyPx]}
+                          min={0.8}
+                          max={4.5}
+                          step={0.2}
+                          onValueChange={([v]) =>
+                            setOptions((o) => ({ ...o, simplifyPx: v }))
+                          }
+                        />
+                      </div>
+
+                      <div className="grid grid-cols-3 gap-1.5">
+                        <div className="space-y-1">
+                          <Label
+                            className="text-[10px] text-slate-500"
+                            title="Tự động tách 2 mảnh rập đặt sát nhau mà không làm co kích thước"
+                          >
+                            Tách khe (px)
+                          </Label>
+                          <Input
+                            type="number"
+                            min={0}
+                            max={3}
+                            value={options.separateGapPx}
+                            onChange={(e) =>
                               setOptions((o) => ({
                                 ...o,
-                                knifeCuts: (o.knifeCuts ?? []).slice(0, -1),
+                                separateGapPx: Math.max(
+                                  0,
+                                  Math.min(
+                                    3,
+                                    parseInt(e.target.value || "0", 10) || 0,
+                                  ),
+                                ),
                               }))
                             }
-                            className="inline-flex items-center gap-1 rounded border border-rose-200 bg-white px-1.5 py-0.5 text-[10px] font-semibold text-rose-700 hover:bg-rose-50 cursor-pointer"
-                            title="Hoàn tác nét cắt gần nhất"
-                          >
-                            <Undo2 className="size-3" />
-                            Lùi
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setOptions((o) => ({ ...o, knifeCuts: [] }))
-                            }
-                            className="inline-flex items-center gap-1 rounded border border-rose-200 bg-white px-1.5 py-0.5 text-[10px] font-semibold text-slate-600 hover:text-rose-700 cursor-pointer"
-                            title="Xóa toàn bộ nét dao cắt"
-                          >
-                            <Trash2 className="size-3" />
-                            Xóa
-                          </button>
-                        </div>
-                      </div>
-                    )}
-
-                    {/* Pre-processing & Internal Line Toggles */}
-                    <div className="space-y-1.5">
-                      <div className="rounded-lg border border-indigo-200/80 bg-white px-2.5 py-2 space-y-2">
-                        <div className="flex items-center justify-between">
-                          <Label className="text-[11px] font-semibold text-[#0F172A] cursor-pointer">
-                            Làm nét &amp; Khử mờ ảnh đầu vào
-                          </Label>
-                          <Switch
-                            checked={Boolean(options.enhanceImage)}
-                            onCheckedChange={(v) =>
-                              setOptions((o) => ({ ...o, enhanceImage: v }))
-                            }
+                            className="h-7 bg-white font-mono text-xs text-right"
                           />
                         </div>
-                        {options.enhanceImage && (
-                          <div className="space-y-1 pt-1 border-t border-slate-100">
-                            <div className="flex items-center justify-between text-[10px]">
-                              <span className="text-slate-500">Độ tăng nét (Sharpen)</span>
-                              <span className="font-mono font-bold text-[#4F46E5]">
-                                {(options.sharpenStrength ?? 1.2).toFixed(1)}×
-                              </span>
-                            </div>
-                            <Slider
-                              value={[options.sharpenStrength ?? 1.2]}
-                              min={0.5}
-                              max={2.5}
-                              step={0.1}
-                              onValueChange={([v]) =>
-                                setOptions((o) => ({ ...o, sharpenStrength: v }))
+                        <div className="space-y-1">
+                          <Label className="text-[10px] text-slate-500">
+                            Bù đứt (px)
+                          </Label>
+                          <Input
+                            type="number"
+                            min={0}
+                            max={4}
+                            value={options.closeGapPx}
+                            onChange={(e) =>
+                              setOptions((o) => ({
+                                ...o,
+                                closeGapPx: Math.max(
+                                  0,
+                                  Math.min(
+                                    4,
+                                    parseInt(e.target.value || "0", 10) || 0,
+                                  ),
+                                ),
+                              }))
+                            }
+                            className="h-7 bg-white font-mono text-xs text-right"
+                          />
+                        </div>
+                        <div className="space-y-1">
+                          <Label className="text-[10px] text-slate-500">
+                            Lọc nhiễu (%)
+                          </Label>
+                          <Input
+                            type="number"
+                            step={0.1}
+                            min={0.05}
+                            max={5}
+                            value={options.minAreaPct}
+                            onChange={(e) =>
+                              setOptions((o) => ({
+                                ...o,
+                                minAreaPct: Math.max(
+                                  0.05,
+                                  parseFloat(e.target.value) || 0.2,
+                                ),
+                              }))
+                            }
+                            className="h-7 bg-white font-mono text-xs text-right"
+                          />
+                        </div>
+                      </div>
+
+                      {(options.knifeCuts?.length ?? 0) > 0 && (
+                        <div className="flex items-center justify-between gap-2 rounded-lg border border-rose-200 bg-rose-50/70 px-2.5 py-1.5 text-[11px]">
+                          <span className="inline-flex items-center gap-1.5 font-semibold text-rose-700">
+                            <Scissors className="size-3.5" />
+                            Dao tách: {options.knifeCuts?.length} nét
+                          </span>
+                          <div className="flex items-center gap-1">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setOptions((o) => ({
+                                  ...o,
+                                  knifeCuts: (o.knifeCuts ?? []).slice(0, -1),
+                                }))
+                              }
+                              className="inline-flex items-center gap-1 rounded border border-rose-200 bg-white px-1.5 py-0.5 text-[10px] font-semibold text-rose-700 hover:bg-rose-50 cursor-pointer"
+                              title="Hoàn tác nét cắt gần nhất"
+                            >
+                              <Undo2 className="size-3" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setOptions((o) => ({ ...o, knifeCuts: [] }))
+                              }
+                              className="inline-flex items-center gap-1 rounded border border-rose-200 bg-white px-1.5 py-0.5 text-[10px] font-semibold text-slate-600 hover:text-rose-700 cursor-pointer"
+                              title="Xóa toàn bộ nét dao cắt"
+                            >
+                              <Trash2 className="size-3" />
+                              Xóa
+                            </button>
+                          </div>
+                        </div>
+                      )}
+
+                      {/* Pre-processing & Internal Line Toggles */}
+                      <div className="space-y-1.5">
+                        <div className="rounded-lg border border-indigo-200/80 bg-white px-2.5 py-2 space-y-2">
+                          <div className="flex items-center justify-between">
+                            <Label className="text-[11px] font-semibold text-[#0F172A] cursor-pointer">
+                              Làm nét &amp; Khử mờ ảnh đầu vào
+                            </Label>
+                            <Switch
+                              checked={Boolean(options.enhanceImage)}
+                              onCheckedChange={(v) =>
+                                setOptions((o) => ({ ...o, enhanceImage: v }))
                               }
                             />
                           </div>
-                        )}
-                      </div>
-
-                      <div className="flex items-center justify-between rounded-lg border border-[#E2E8F0] bg-white px-2.5 py-1.5">
-                        <Label className="text-[11px] font-medium cursor-pointer">
-                          Tự lấy đường nội vi (ly ben, cúp, túi)
-                        </Label>
-                        <Switch
-                          checked={options.extractInternalLines !== false}
-                          onCheckedChange={(v) =>
-                            setOptions((o) => ({ ...o, extractInternalLines: v }))
-                          }
-                        />
-                      </div>
-
-                      <div className="flex items-center justify-between rounded-lg border border-[#E2E8F0] bg-white px-2.5 py-1.5">
-                        <Label className="text-[11px] font-medium cursor-pointer">
-                          Lọc gai chữ / mũi tên dính viền
-                        </Label>
-                        <Switch
-                          checked={options.cleanSpurs !== false}
-                          onCheckedChange={(v) =>
-                            setOptions((o) => ({ ...o, cleanSpurs: v }))
-                          }
-                        />
-                      </div>
-
-                      <div className="flex items-center justify-between rounded-lg border border-[#E2E8F0] bg-white px-2.5 py-1.5">
-                        <Label className="text-[11px] font-medium cursor-pointer">
-                          Tự làm mượt đường cong Bezier C1
-                        </Label>
-                        <Switch
-                          checked={options.smoothCurves}
-                          onCheckedChange={(v) =>
-                            setOptions((o) => ({ ...o, smoothCurves: v }))
-                          }
-                        />
-                      </div>
-                    </div>
-                  </div>
-
-                  {/* 3. Seam Allowance & Auto Grading S-M-L-XL */}
-                  <div className="space-y-2.5 border-t border-[#E2E8F0] pt-3.5">
-                    <h3 className="text-xs font-bold uppercase tracking-wider text-slate-600">
-                      3. Đường may &amp; Nhảy size (S–XL)
-                    </h3>
-
-                    <div className="grid grid-cols-2 gap-2">
-                      <div className="space-y-1">
-                        <Label className="text-[10.5px]">Mã bộ rập</Label>
-                        <Input
-                          value={styleCode}
-                          onChange={(e) => setStyleCode(e.target.value)}
-                          className="h-7 bg-white font-mono text-xs font-bold"
-                        />
-                      </div>
-                      <div className="space-y-1">
-                        <Label className="text-[10.5px]">Size gốc (Base)</Label>
-                        <select
-                          value={baseSize}
-                          onChange={(e) => setBaseSize(e.target.value as SizeCode)}
-                          className="h-7 w-full rounded-md border border-[#E2E8F0] bg-white px-2 font-mono text-xs font-bold"
-                        >
-                          <option value="S">Size S</option>
-                          <option value="M">Size M</option>
-                          <option value="L">Size L</option>
-                          <option value="XL">Size XL</option>
-                        </select>
-                      </div>
-                    </div>
-
-                    <div className="grid grid-cols-3 gap-1.5">
-                      <div className="space-y-1">
-                        <Label className="text-[10px] text-slate-500">
-                          Đường may (cm)
-                        </Label>
-                        <Input
-                          type="number"
-                          step={0.1}
-                          min={0}
-                          max={3}
-                          value={seamAllowanceCm}
-                          onChange={(e) =>
-                            setSeamAllowanceCm(
-                              Math.max(0, parseFloat(e.target.value) || 0)
-                            )
-                          }
-                          className="h-7 bg-white font-mono text-xs text-right"
-                        />
-                      </div>
-                      <div className="space-y-1">
-                        <Label className="text-[10px] text-slate-500">
-                          Nhảy ngang (cm)
-                        </Label>
-                        <Input
-                          type="number"
-                          step={0.2}
-                          min={0}
-                          max={5}
-                          value={gradeStepWidthCm}
-                          onChange={(e) =>
-                            setGradeStepWidthCm(
-                              Math.max(0, parseFloat(e.target.value) || 0)
-                            )
-                          }
-                          className="h-7 bg-white font-mono text-xs text-right"
-                        />
-                      </div>
-                      <div className="space-y-1">
-                        <Label className="text-[10px] text-slate-500">
-                          Nhảy dài (cm)
-                        </Label>
-                        <Input
-                          type="number"
-                          step={0.5}
-                          min={0}
-                          max={5}
-                          value={gradeStepLengthCm}
-                          onChange={(e) =>
-                            setGradeStepLengthCm(
-                              Math.max(0, parseFloat(e.target.value) || 0)
-                            )
-                          }
-                          className="h-7 bg-white font-mono text-xs text-right"
-                        />
-                      </div>
-                    </div>
-
-                    <label className="flex items-center gap-2 rounded-lg border border-[#E2E8F0] bg-white px-2.5 py-2 text-[11px] font-medium text-slate-700 cursor-pointer">
-                      <input
-                        type="checkbox"
-                        checked={imageIncludesSa}
-                        onChange={(e) => setImageIncludesSa(e.target.checked)}
-                        className="size-3.5 rounded accent-[#4F46E5]"
-                      />
-                      Ảnh rập đã gồm đường may (nét ngoài = đường cắt)
-                    </label>
-                  </div>
-                </>
-              ) : (
-                /* TAB 2: EXTRACTED PIECES LIST (Edit Name, Cut Qty, Material C/L/T/P, Unfold!) */
-                <div className="space-y-2.5">
-                  <div className="flex items-center justify-between">
-                    <span className="text-xs font-bold text-[#0F172A]">
-                      Danh sách mảnh vector ({activePieceCount}/{pieces.length})
-                    </span>
-                    <span className="font-mono text-[10px] text-slate-500">
-                      Kích thước thật 1:1
-                    </span>
-                  </div>
-
-                  {pieces.length === 0 ? (
-                    <div className="rounded-lg border border-dashed border-slate-300 bg-white p-4 text-center text-xs text-slate-500">
-                      Chưa tách được mảnh nào. Hãy tải ảnh hoặc kéo khung chọn vùng rập 2D bên phải.
-                    </div>
-                  ) : (
-                    pieces.map((p) => {
-                      const wCm = roundCm(
-                        ((p.unfoldEdge !== "none" ? 2 : 1) * p.bboxPx.width * mmPerPixel) / 10,
-                        1
-                      );
-                      const hCm = roundCm((p.bboxPx.height * mmPerPixel) / 10, 1);
-                      const isSel = selectedPieceId === p.id;
-                      return (
-                        <div
-                          key={p.id}
-                          onClick={() => setSelectedPieceId(p.id)}
-                          className={cn(
-                            "rounded-lg border p-2.5 space-y-2 transition-colors cursor-pointer",
-                            !p.enabled
-                              ? "border-slate-200 bg-slate-100/70 opacity-60"
-                              : isSel
-                                ? "border-[#4F46E5] bg-indigo-50/40 ring-1 ring-[#4F46E5]/20"
-                                : "border-[#E2E8F0] bg-white hover:border-slate-300"
-                          )}
-                        >
-                          <div className="flex items-center justify-between gap-2">
-                            <div className="flex items-center gap-1.5 min-w-0 flex-1">
-                              <input
-                                type="checkbox"
-                                checked={p.enabled}
-                                onChange={(e) =>
-                                  updatePieceEdit(p.id, { enabled: e.target.checked })
+                          {options.enhanceImage && (
+                            <div className="space-y-1 pt-1 border-t border-slate-100">
+                              <div className="flex items-center justify-between text-[10px]">
+                                <span className="text-slate-500">
+                                  Độ tăng nét (Sharpen)
+                                </span>
+                                <span className="font-mono font-bold text-[#4F46E5]">
+                                  {(options.sharpenStrength ?? 1.2).toFixed(1)}×
+                                </span>
+                              </div>
+                              <Slider
+                                value={[options.sharpenStrength ?? 1.2]}
+                                min={0.5}
+                                max={2.5}
+                                step={0.1}
+                                onValueChange={([v]) =>
+                                  setOptions((o) => ({
+                                    ...o,
+                                    sharpenStrength: v,
+                                  }))
                                 }
-                                onClick={(e) => e.stopPropagation()}
-                                className="size-3.5 rounded accent-[#4F46E5]"
-                              />
-                              <Input
-                                value={p.code}
-                                onChange={(e) =>
-                                  updatePieceEdit(p.id, { code: e.target.value })
-                                }
-                                onClick={(e) => e.stopPropagation()}
-                                className="h-6 w-16 px-1.5 font-mono text-[10.5px] font-bold"
-                              />
-                              <Input
-                                value={p.name}
-                                onChange={(e) =>
-                                  updatePieceEdit(p.id, { name: e.target.value })
-                                }
-                                onClick={(e) => e.stopPropagation()}
-                                className="h-6 flex-1 px-1.5 text-[11px] font-semibold"
                               />
                             </div>
-                            <span className="font-mono text-[10px] font-bold text-[#4F46E5] shrink-0">
-                              {wCm}×{hCm} cm
-                            </span>
-                          </div>
-
-                          <div className="grid grid-cols-3 gap-1.5 text-[10px]">
-                            <select
-                              value={p.cutQuantity}
-                              onChange={(e) =>
-                                updatePieceEdit(p.id, {
-                                  cutQuantity: Number(e.target.value) || 1,
-                                })
-                              }
-                              onClick={(e) => e.stopPropagation()}
-                              className="h-6 rounded border border-[#E2E8F0] bg-slate-50 px-1 font-mono font-semibold"
-                            >
-                              <option value={1}>Cắt ×1</option>
-                              <option value={2}>Cắt ×2</option>
-                              <option value={4}>Cắt ×4</option>
-                            </select>
-
-                            <select
-                              value={p.materialCode}
-                              onChange={(e) =>
-                                updatePieceEdit(p.id, {
-                                  materialCode: e.target.value as FabricMaterialCode,
-                                })
-                              }
-                              onClick={(e) => e.stopPropagation()}
-                              className="h-6 rounded border border-[#E2E8F0] bg-slate-50 px-1 font-semibold"
-                            >
-                              <option value="C">C: Vải chính</option>
-                              <option value="L">L: Vải lót</option>
-                              <option value="T">T: Keo dựng</option>
-                              <option value="P">P: Vải phối</option>
-                            </select>
-
-                            <select
-                              value={p.unfoldEdge}
-                              onChange={(e) =>
-                                updatePieceEdit(p.id, {
-                                  unfoldEdge: e.target.value as "none" | "left" | "right",
-                                })
-                              }
-                              onClick={(e) => e.stopPropagation()}
-                              className="h-6 rounded border border-[#E2E8F0] bg-slate-50 px-1 font-semibold"
-                              title="Mở gấp đôi mảnh rập 1/2 thân"
-                            >
-                              <option value="none">Giữ nguyên</option>
-                              <option value="left">Mở đôi trái</option>
-                              <option value="right">Mở đôi phải</option>
-                            </select>
-                          </div>
+                          )}
                         </div>
-                      );
-                    })
-                  )}
-                </div>
-              )}
 
-              {/* Primary Apply & Quick Plotter Buttons */}
-              <div className="space-y-2 border-t border-[#E2E8F0] pt-3">
-                <Button
-                  size="lg"
-                  disabled={activePieceCount === 0}
-                  onClick={handleApplyToStudio}
-                  className="w-full font-semibold shadow-sm"
-                >
-                  <CheckCircle2 className="size-4" />
-                  Mở rập 1:1 vào Studio ({activePieceCount} mảnh)
-                </Button>
-                <Button
-                  variant="outline"
-                  size="sm"
-                  disabled={activePieceCount === 0}
-                  onClick={handleDirectDownloadPlt}
-                  className="w-full border-emerald-300 bg-emerald-50/70 text-emerald-800 hover:bg-emerald-100 font-semibold"
-                >
-                  <Download className="size-3.5" />
-                  Tải nhanh file máy vẽ .PLT / HPGL (1:1)
-                </Button>
+                        <div className="flex items-center justify-between rounded-lg border border-[#E2E8F0] bg-white px-2.5 py-1.5">
+                          <Label className="text-[11px] font-medium cursor-pointer">
+                            Tự lấy đường nội vi (ly ben, cúp, túi)
+                          </Label>
+                          <Switch
+                            checked={options.extractInternalLines !== false}
+                            onCheckedChange={(v) =>
+                              setOptions((o) => ({
+                                ...o,
+                                extractInternalLines: v,
+                              }))
+                            }
+                          />
+                        </div>
+
+                        <div className="flex items-center justify-between rounded-lg border border-[#E2E8F0] bg-white px-2.5 py-1.5">
+                          <Label className="text-[11px] font-medium cursor-pointer">
+                            Lọc gai chữ / mũi tên dính viền
+                          </Label>
+                          <Switch
+                            checked={options.cleanSpurs !== false}
+                            onCheckedChange={(v) =>
+                              setOptions((o) => ({ ...o, cleanSpurs: v }))
+                            }
+                          />
+                        </div>
+
+                        <div className="flex items-center justify-between rounded-lg border border-[#E2E8F0] bg-white px-2.5 py-1.5">
+                          <Label className="text-[11px] font-medium cursor-pointer">
+                            Tự làm mượt đường cong Bezier C1
+                          </Label>
+                          <Switch
+                            checked={options.smoothCurves}
+                            onCheckedChange={(v) =>
+                              setOptions((o) => ({ ...o, smoothCurves: v }))
+                            }
+                          />
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* 3. Seam Allowance & Auto Grading S-M-L-XL */}
+                    <div className="space-y-2.5 border-t border-[#E2E8F0] pt-3.5">
+                      <h3 className="text-xs font-bold uppercase tracking-wider text-slate-600">
+                        3. Đường may &amp; Nhảy size (S–XL)
+                      </h3>
+
+                      <div className="grid grid-cols-2 gap-2">
+                        <div className="space-y-1">
+                          <Label className="text-[10.5px]">Mã bộ rập</Label>
+                          <Input
+                            value={styleCode}
+                            onChange={(e) => setStyleCode(e.target.value)}
+                            className="h-7 bg-white font-mono text-xs font-bold"
+                          />
+                        </div>
+                        <div className="space-y-1">
+                          <Label className="text-[10.5px]">
+                            Size gốc (Base)
+                          </Label>
+                          <select
+                            value={baseSize}
+                            onChange={(e) =>
+                              setBaseSize(e.target.value as SizeCode)
+                            }
+                            className="h-7 w-full rounded-md border border-[#E2E8F0] bg-white px-2 font-mono text-xs font-bold"
+                          >
+                            <option value="S">Size S</option>
+                            <option value="M">Size M</option>
+                            <option value="L">Size L</option>
+                            <option value="XL">Size XL</option>
+                          </select>
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-3 gap-1.5">
+                        <div className="space-y-1">
+                          <Label className="text-[10px] text-slate-500">
+                            Đường may (cm)
+                          </Label>
+                          <Input
+                            type="number"
+                            step={0.1}
+                            min={0}
+                            max={3}
+                            value={seamAllowanceCm}
+                            onChange={(e) =>
+                              setSeamAllowanceCm(
+                                Math.max(0, parseFloat(e.target.value) || 0),
+                              )
+                            }
+                            className="h-7 bg-white font-mono text-xs text-right"
+                          />
+                        </div>
+                        <div className="space-y-1">
+                          <Label className="text-[10px] text-slate-500">
+                            Nhảy ngang (cm)
+                          </Label>
+                          <Input
+                            type="number"
+                            step={0.2}
+                            min={0}
+                            max={5}
+                            value={gradeStepWidthCm}
+                            onChange={(e) =>
+                              setGradeStepWidthCm(
+                                Math.max(0, parseFloat(e.target.value) || 0),
+                              )
+                            }
+                            className="h-7 bg-white font-mono text-xs text-right"
+                          />
+                        </div>
+                        <div className="space-y-1">
+                          <Label className="text-[10px] text-slate-500">
+                            Nhảy dài (cm)
+                          </Label>
+                          <Input
+                            type="number"
+                            step={0.5}
+                            min={0}
+                            max={5}
+                            value={gradeStepLengthCm}
+                            onChange={(e) =>
+                              setGradeStepLengthCm(
+                                Math.max(0, parseFloat(e.target.value) || 0),
+                              )
+                            }
+                            className="h-7 bg-white font-mono text-xs text-right"
+                          />
+                        </div>
+                      </div>
+
+                      <label className="flex items-center gap-2 rounded-lg border border-[#E2E8F0] bg-white px-2.5 py-2 text-[11px] font-medium text-slate-700 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={imageIncludesSa}
+                          onChange={(e) => setImageIncludesSa(e.target.checked)}
+                          className="size-3.5 rounded accent-[#4F46E5]"
+                        />
+                        Ảnh rập đã gồm đường may (nét ngoài = đường cắt)
+                      </label>
+                    </div>
+                  </>
+                ) : (
+                  /* TAB 2: EXTRACTED PIECES LIST (Edit Name, Cut Qty, Material C/L/T/P, Unfold!) */
+                  <div className="space-y-2.5">
+                    <div className="flex items-center justify-between">
+                      <span className="text-xs font-bold text-[#0F172A]">
+                        Danh sách mảnh vector ({activePieceCount}/
+                        {pieces.length})
+                      </span>
+                      <span className="font-mono text-[10px] text-slate-500">
+                        Kích thước thật 1:1
+                      </span>
+                    </div>
+
+                    {pieces.length === 0 ? (
+                      <div className="rounded-lg border border-dashed border-slate-300 bg-white p-4 text-center text-xs text-slate-500">
+                        Chưa tách được mảnh nào. Hãy tải ảnh hoặc kéo khung chọn
+                        vùng rập 2D bên phải.
+                      </div>
+                    ) : (
+                      pieces.map((p) => {
+                        const wCm = roundCm(
+                          ((p.unfoldEdge !== "none" ? 2 : 1) *
+                            p.bboxPx.width *
+                            mmPerPixel) /
+                            10,
+                          1,
+                        );
+                        const hCm = roundCm(
+                          (p.bboxPx.height * mmPerPixel) / 10,
+                          1,
+                        );
+                        const isSel = selectedPieceId === p.id;
+                        return (
+                          <div
+                            key={p.id}
+                            onClick={() => setSelectedPieceId(p.id)}
+                            className={cn(
+                              "rounded-lg border p-2.5 space-y-2 transition-colors cursor-pointer",
+                              !p.enabled
+                                ? "border-slate-200 bg-slate-100/70 opacity-60"
+                                : isSel
+                                  ? "border-[#4F46E5] bg-indigo-50/40 ring-1 ring-[#4F46E5]/20"
+                                  : "border-[#E2E8F0] bg-white hover:border-slate-300",
+                            )}
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <div className="flex items-center gap-1.5 min-w-0 flex-1">
+                                <input
+                                  type="checkbox"
+                                  checked={p.enabled}
+                                  onChange={(e) =>
+                                    updatePieceEdit(p.id, {
+                                      enabled: e.target.checked,
+                                    })
+                                  }
+                                  onClick={(e) => e.stopPropagation()}
+                                  className="size-3.5 rounded accent-[#4F46E5]"
+                                />
+                                <Input
+                                  value={p.code}
+                                  onChange={(e) =>
+                                    updatePieceEdit(p.id, {
+                                      code: e.target.value,
+                                    })
+                                  }
+                                  onClick={(e) => e.stopPropagation()}
+                                  className="h-6 w-16 px-1.5 font-mono text-[10.5px] font-bold"
+                                />
+                                <Input
+                                  value={p.name}
+                                  onChange={(e) =>
+                                    updatePieceEdit(p.id, {
+                                      name: e.target.value,
+                                    })
+                                  }
+                                  onClick={(e) => e.stopPropagation()}
+                                  className="h-6 flex-1 px-1.5 text-[11px] font-semibold"
+                                />
+                              </div>
+                              <span className="font-mono text-[10px] font-bold text-[#4F46E5] shrink-0">
+                                {wCm}×{hCm} cm
+                              </span>
+                            </div>
+
+                            <div className="grid grid-cols-3 gap-1.5 text-[10px]">
+                              <select
+                                value={p.cutQuantity}
+                                onChange={(e) =>
+                                  updatePieceEdit(p.id, {
+                                    cutQuantity: Number(e.target.value) || 1,
+                                  })
+                                }
+                                onClick={(e) => e.stopPropagation()}
+                                className="h-6 rounded border border-[#E2E8F0] bg-slate-50 px-1 font-mono font-semibold"
+                              >
+                                <option value={1}>Cắt ×1</option>
+                                <option value={2}>Cắt ×2</option>
+                                <option value={4}>Cắt ×4</option>
+                              </select>
+
+                              <select
+                                value={p.materialCode}
+                                onChange={(e) =>
+                                  updatePieceEdit(p.id, {
+                                    materialCode: e.target
+                                      .value as FabricMaterialCode,
+                                  })
+                                }
+                                onClick={(e) => e.stopPropagation()}
+                                className="h-6 rounded border border-[#E2E8F0] bg-slate-50 px-1 font-semibold"
+                              >
+                                <option value="C">C: Vải chính</option>
+                                <option value="L">L: Vải lót</option>
+                                <option value="T">T: Keo dựng</option>
+                                <option value="P">P: Vải phối</option>
+                              </select>
+
+                              <select
+                                value={p.unfoldEdge}
+                                onChange={(e) =>
+                                  updatePieceEdit(p.id, {
+                                    unfoldEdge: e.target.value as
+                                      | "none"
+                                      | "left"
+                                      | "right",
+                                  })
+                                }
+                                onClick={(e) => e.stopPropagation()}
+                                className="h-6 rounded border border-[#E2E8F0] bg-slate-50 px-1 font-semibold"
+                                title="Mở gấp đôi mảnh rập 1/2 thân"
+                              >
+                                <option value="none">Giữ nguyên</option>
+                                <option value="left">Mở đôi trái</option>
+                                <option value="right">Mở đôi phải</option>
+                              </select>
+                            </div>
+                          </div>
+                        );
+                      })
+                    )}
+                  </div>
+                )}
+
+                {/* Primary Apply & Quick Plotter Buttons */}
+                <div className="space-y-2 border-t border-[#E2E8F0] pt-3">
+                  <Button
+                    size="lg"
+                    disabled={activePieceCount === 0}
+                    onClick={handleApplyToStudio}
+                    className="w-full font-semibold shadow-sm"
+                  >
+                    <CheckCircle2 className="size-4" />
+                    Mở rập 1:1 vào Studio ({activePieceCount} mảnh)
+                  </Button>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    disabled={activePieceCount === 0}
+                    onClick={handleDirectDownloadPlt}
+                    className="w-full border-emerald-300 bg-emerald-50/70 text-emerald-800 hover:bg-emerald-100 font-semibold"
+                  >
+                    <Download className="size-3.5" />
+                    Tải nhanh file máy vẽ .PLT / HPGL (1:1)
+                  </Button>
+                </div>
               </div>
             </div>
-          </div>
-
           ) : (
             <div className="flex w-8 shrink-0 flex-col items-center border-r border-[#E2E8F0] bg-slate-50 py-2">
               <button
@@ -1372,7 +1475,11 @@ export function ImageDigitizerModal({
                   type="button"
                   onClick={() => setSidebarOpen((v) => !v)}
                   className="inline-flex h-7 items-center justify-center rounded-md border border-[#E2E8F0] bg-white px-1.5 text-slate-600 hover:bg-slate-50 hover:text-[#4F46E5] cursor-pointer shrink-0"
-                  title={sidebarOpen ? "Thu gọn cột cài đặt để mở rộng tối đa vùng vẽ" : "Mở cột cài đặt bên trái"}
+                  title={
+                    sidebarOpen
+                      ? "Thu gọn cột cài đặt để mở rộng tối đa vùng vẽ"
+                      : "Mở cột cài đặt bên trái"
+                  }
                 >
                   {sidebarOpen ? (
                     <PanelLeftClose className="size-3.5" />
@@ -1392,12 +1499,11 @@ export function ImageDigitizerModal({
                       "inline-flex h-6 items-center gap-1 rounded-md px-2 text-[11px] font-semibold whitespace-nowrap transition-all cursor-pointer",
                       canvasMode === "crop"
                         ? "bg-white text-[#4F46E5] shadow-2xs"
-                        : "text-slate-600 hover:text-[#0F172A]"
+                        : "text-slate-600 hover:text-[#0F172A]",
                     )}
                     title="Kéo khoanh vùng chứa rập 2D trên ảnh"
                   >
                     <Crop className="size-3 shrink-0" />
-                    Khoanh
                   </button>
                   <button
                     type="button"
@@ -1410,12 +1516,11 @@ export function ImageDigitizerModal({
                       "inline-flex h-6 items-center gap-1 rounded-md px-2 text-[11px] font-semibold whitespace-nowrap transition-all cursor-pointer",
                       canvasMode === "calibrate"
                         ? "bg-amber-500 text-white shadow-2xs"
-                        : "text-slate-600 hover:text-[#0F172A]"
+                        : "text-slate-600 hover:text-[#0F172A]",
                     )}
                     title="Kéo thước 2 điểm chuẩn kích thước 1:1"
                   >
                     <Ruler className="size-3 shrink-0" />
-                    Thước
                   </button>
                   <button
                     type="button"
@@ -1427,12 +1532,12 @@ export function ImageDigitizerModal({
                       "inline-flex h-6 items-center gap-1 rounded-md px-2 text-[11px] font-semibold whitespace-nowrap transition-all cursor-pointer",
                       canvasMode === "knife"
                         ? "bg-rose-600 text-white shadow-2xs"
-                        : "text-slate-600 hover:text-[#0F172A]"
+                        : "text-slate-600 hover:text-[#0F172A]",
                     )}
                     title="Kéo đường dao rạch tách 2 mảnh rập bị dính nhau"
                   >
                     <Scissors className="size-3 shrink-0" />
-                    Dao
+
                     {(options.knifeCuts?.length ?? 0) > 0 && (
                       <span className="rounded-full bg-white/25 px-1 font-mono text-[9.5px]">
                         {options.knifeCuts?.length}
@@ -1449,12 +1554,11 @@ export function ImageDigitizerModal({
                       "inline-flex h-6 items-center gap-1 rounded-md px-2 text-[11px] font-semibold whitespace-nowrap transition-all cursor-pointer",
                       canvasMode === "trace-outer"
                         ? "bg-[#4F46E5] text-white shadow-2xs"
-                        : "text-slate-600 hover:text-[#0F172A]"
+                        : "text-slate-600 hover:text-[#0F172A]",
                     )}
                     title="Đồ lại đường bao ngoài sạch theo ảnh gốc (Trace Piece)"
                   >
                     <PenTool className="size-3 shrink-0" />
-                    Đồ viền
                   </button>
                   <button
                     type="button"
@@ -1466,12 +1570,11 @@ export function ImageDigitizerModal({
                       "inline-flex h-6 items-center gap-1 rounded-md px-2 text-[11px] font-semibold whitespace-nowrap transition-all cursor-pointer",
                       canvasMode === "trace-internal"
                         ? "bg-violet-600 text-white shadow-2xs"
-                        : "text-slate-600 hover:text-[#0F172A]"
+                        : "text-slate-600 hover:text-[#0F172A]",
                     )}
                     title="Đồ thêm đường nội vi (ly ben, đường cúp, túi) vào mảnh rập"
                   >
                     <Spline className="size-3 shrink-0" />
-                    Nội vi
                   </button>
                   <button
                     type="button"
@@ -1480,12 +1583,11 @@ export function ImageDigitizerModal({
                       "inline-flex h-6 items-center gap-1 rounded-md px-2 text-[11px] font-semibold whitespace-nowrap transition-all cursor-pointer",
                       canvasMode === "pan"
                         ? "bg-slate-800 text-white shadow-2xs"
-                        : "text-slate-600 hover:text-[#0F172A]"
+                        : "text-slate-600 hover:text-[#0F172A]",
                     )}
                     title="Kéo di chuyển vùng nhìn khi phóng to ảnh (hoặc giữ chuột phải/giữa)"
                   >
                     <Hand className="size-3 shrink-0" />
-                    Kéo
                   </button>
                 </div>
 
@@ -1551,7 +1653,6 @@ export function ImageDigitizerModal({
                             className="h-7 px-1.5 text-[10.5px] whitespace-nowrap"
                           >
                             <Undo2 className="size-3" />
-                            Lùi
                           </Button>
                         </div>
                       )}
@@ -1569,13 +1670,14 @@ export function ImageDigitizerModal({
                         title="Hoàn tác đường dao gần nhất"
                       >
                         <Undo2 className="size-3" />
-                        Lùi cắt
                       </Button>
                     )}
                     <Button
                       variant="outline"
                       size="sm"
-                      onClick={() => setRoi(detectSuggestedPatternRoi(imageData))}
+                      onClick={() =>
+                        setRoi(detectSuggestedPatternRoi(imageData))
+                      }
                       className="h-7 px-2 text-[10.5px] whitespace-nowrap"
                       title="Tự động khoanh vùng chứa các mảnh rập 2D"
                     >
@@ -1585,7 +1687,9 @@ export function ImageDigitizerModal({
                     <Button
                       variant="outline"
                       size="sm"
-                      onClick={() => setRoi({ x: 0.01, y: 0.01, w: 0.98, h: 0.98 })}
+                      onClick={() =>
+                        setRoi({ x: 0.01, y: 0.01, w: 0.98, h: 0.98 })
+                      }
                       className="h-7 px-2 text-[10.5px] whitespace-nowrap"
                       title="Chọn toàn bộ ảnh"
                     >
@@ -1605,7 +1709,7 @@ export function ImageDigitizerModal({
                       "inline-flex h-7 items-center gap-1 rounded-md border px-2 text-[10.5px] font-semibold whitespace-nowrap transition-colors cursor-pointer",
                       showSourceImage
                         ? "border-indigo-200 bg-indigo-50 text-[#4F46E5]"
-                        : "border-[#E2E8F0] bg-white text-slate-600"
+                        : "border-[#E2E8F0] bg-white text-slate-600",
                     )}
                   >
                     {showSourceImage ? (
@@ -1641,7 +1745,10 @@ export function ImageDigitizerModal({
                       Kéo thả ảnh rập 2D vào đây (hoặc nhấn Ctrl+V)
                     </h3>
                     <p className="text-xs text-slate-500 leading-relaxed">
-                      Hỗ trợ ảnh sơ đồ rập 2D (như cột rập kèm mẫu E312, ảnh chụp rập giấy, bản rập mini A4, ảnh từ Zalo/Taobao). Hệ thống tự động tách từng mảnh thành vector mượt và phóng đúng tỷ lệ 1:1.
+                      Hỗ trợ ảnh sơ đồ rập 2D (như cột rập kèm mẫu E312, ảnh
+                      chụp rập giấy, bản rập mini A4, ảnh từ Zalo/Taobao). Hệ
+                      thống tự động tách từng mảnh thành vector mượt và phóng
+                      đúng tỷ lệ 1:1.
                     </p>
                   </div>
 
@@ -1666,7 +1773,10 @@ export function ImageDigitizerModal({
                         setStyleName("Phóng rập — Đồ bộ E312");
                         setStyleCode("E312-IMG");
                         setRefTargetHeightCm(95);
-                        loadImageFromUrl("/samples/e312-sample.png", "Mẫu rập 2D E312");
+                        loadImageFromUrl(
+                          "/samples/e312-sample.png",
+                          "Mẫu rập 2D E312",
+                        );
                       }}
                       className="border-indigo-300 bg-indigo-50/70 text-[#4F46E5] hover:bg-indigo-100/80 font-semibold"
                     >
@@ -1703,265 +1813,327 @@ export function ImageDigitizerModal({
                             ? "cursor-grab"
                             : canvasMode === "calibrate"
                               ? "cursor-cell"
-                              : "cursor-crosshair"
+                              : "cursor-crosshair",
                       )}
                     >
-                    {/* Source 2D Pattern Image (live enhanced preview when Làm nét is ON) */}
-                    {showSourceImage && displayImageUrl && (
-                      <image
-                        href={displayImageUrl}
-                        x={0}
-                        y={0}
-                        width={imgSize.w}
-                        height={imgSize.h}
-                        opacity={0.92}
-                      />
-                    )}
+                      {/* Source 2D Pattern Image (live enhanced preview when Làm nét is ON) */}
+                      {showSourceImage && displayImageUrl && (
+                        <image
+                          href={displayImageUrl}
+                          x={0}
+                          y={0}
+                          width={imgSize.w}
+                          height={imgSize.h}
+                          opacity={0.92}
+                        />
+                      )}
 
-                    {/* Dimmed outside-ROI mask so user clearly sees the active 2D pattern region */}
-                    {showSourceImage && (
-                      <path
-                        d={`M 0 0 H ${imgSize.w} V ${imgSize.h} H 0 Z M ${roiPx.x} ${roiPx.y} V ${roiPx.y + roiPx.h} H ${roiPx.x + roiPx.w} V ${roiPx.y} Z`}
-                        fill="#0F172A"
-                        fillOpacity={0.35}
-                        fillRule="evenodd"
+                      {/* Dimmed outside-ROI mask so user clearly sees the active 2D pattern region */}
+                      {showSourceImage && (
+                        <path
+                          d={`M 0 0 H ${imgSize.w} V ${imgSize.h} H 0 Z M ${roiPx.x} ${roiPx.y} V ${roiPx.y + roiPx.h} H ${roiPx.x + roiPx.w} V ${roiPx.y} Z`}
+                          fill="#0F172A"
+                          fillOpacity={0.35}
+                          fillRule="evenodd"
+                          className="pointer-events-none"
+                        />
+                      )}
+
+                      {/* Active ROI Crop Rectangle */}
+                      <rect
+                        x={roiPx.x}
+                        y={roiPx.y}
+                        width={roiPx.w}
+                        height={roiPx.h}
+                        fill="none"
+                        stroke="#4F46E5"
+                        strokeWidth={2}
+                        strokeDasharray="6 4"
+                        vectorEffect="non-scaling-stroke"
                         className="pointer-events-none"
                       />
-                    )}
 
-                    {/* Active ROI Crop Rectangle */}
-                    <rect
-                      x={roiPx.x}
-                      y={roiPx.y}
-                      width={roiPx.w}
-                      height={roiPx.h}
-                      fill="none"
-                      stroke="#4F46E5"
-                      strokeWidth={2}
-                      strokeDasharray="6 4"
-                      vectorEffect="non-scaling-stroke"
-                      className="pointer-events-none"
-                    />
+                      {/* Extracted Live Vector Contours overlaid directly on top of the image! */}
+                      {pieces.map((p) => {
+                        if (!p.enabled) return null;
+                        const isSel = selectedPieceId === p.id;
+                        const isRef =
+                          calMode === "piece-ref" &&
+                          effectiveRefPiece?.id === p.id;
+                        const pts = p.polygonPx
+                          .map((v) => `${v.x},${v.y}`)
+                          .join(" ");
+                        const cx = (p.bboxPx.minX + p.bboxPx.maxX) / 2;
+                        const cy = (p.bboxPx.minY + p.bboxPx.maxY) / 2;
+                        const wCm = roundCm(
+                          ((p.unfoldEdge !== "none" ? 2 : 1) *
+                            p.bboxPx.width *
+                            mmPerPixel) /
+                            10,
+                          1,
+                        );
+                        const hCm = roundCm(
+                          (p.bboxPx.height * mmPerPixel) / 10,
+                          1,
+                        );
 
-                    {/* Extracted Live Vector Contours overlaid directly on top of the image! */}
-                    {pieces.map((p) => {
-                      if (!p.enabled) return null;
-                      const isSel = selectedPieceId === p.id;
-                      const isRef =
-                        calMode === "piece-ref" && effectiveRefPiece?.id === p.id;
-                      const pts = p.polygonPx
-                        .map((v) => `${v.x},${v.y}`)
-                        .join(" ");
-                      const cx = (p.bboxPx.minX + p.bboxPx.maxX) / 2;
-                      const cy = (p.bboxPx.minY + p.bboxPx.maxY) / 2;
-                      const wCm = roundCm(
-                        ((p.unfoldEdge !== "none" ? 2 : 1) * p.bboxPx.width * mmPerPixel) / 10,
-                        1
-                      );
-                      const hCm = roundCm((p.bboxPx.height * mmPerPixel) / 10, 1);
+                        return (
+                          <g
+                            key={p.id}
+                            onClick={(ev) => {
+                              if (canvasMode === "crop") {
+                                ev.stopPropagation();
+                                setSelectedPieceId(p.id);
+                              }
+                            }}
+                          >
+                            <polygon
+                              points={pts}
+                              fill={
+                                isSel
+                                  ? "#4F46E5"
+                                  : isRef
+                                    ? "#F59E0B"
+                                    : "#10B981"
+                              }
+                              fillOpacity={
+                                showSourceImage ? (isSel ? 0.28 : 0.16) : 0.12
+                              }
+                              stroke={
+                                isSel
+                                  ? "#4F46E5"
+                                  : isRef
+                                    ? "#D97706"
+                                    : "#059669"
+                              }
+                              strokeWidth={isSel ? 2.6 : 2.0}
+                              vectorEffect="non-scaling-stroke"
+                            />
+                            {/* Extracted & Traced Internal Lines (Ly ben, đường cúp, túi) */}
+                            {(p.internalPathsPx ?? []).map((line, li) => (
+                              <polyline
+                                key={`${p.id}-int-${li}`}
+                                points={line
+                                  .map((v) => `${v.x},${v.y}`)
+                                  .join(" ")}
+                                fill="none"
+                                stroke="#7C3AED"
+                                strokeWidth={1.8}
+                                strokeDasharray="5 3"
+                                vectorEffect="non-scaling-stroke"
+                                className="pointer-events-none"
+                              />
+                            ))}
+                            {/* Clean Piece Code + 1:1 Real Dimension Pill */}
+                            <g className="pointer-events-none">
+                              <text
+                                x={cx}
+                                y={cy - 4}
+                                textAnchor="middle"
+                                dominantBaseline="middle"
+                                fontSize={Math.max(
+                                  11,
+                                  Math.min(18, imgSize.w * 0.015),
+                                )}
+                                fontFamily="monospace"
+                                fontWeight="800"
+                                fill="#0F172A"
+                                stroke="#FFFFFF"
+                                strokeWidth={3.5}
+                                paintOrder="stroke"
+                              >
+                                {p.code}
+                                {p.unfoldEdge !== "none" ? " ⇄" : ""}
+                              </text>
+                              <text
+                                x={cx}
+                                y={cy + 10}
+                                textAnchor="middle"
+                                dominantBaseline="middle"
+                                fontSize={Math.max(
+                                  9.5,
+                                  Math.min(13, imgSize.w * 0.011),
+                                )}
+                                fontFamily="monospace"
+                                fontWeight="700"
+                                fill="#047857"
+                                stroke="#FFFFFF"
+                                strokeWidth={3}
+                                paintOrder="stroke"
+                              >
+                                {wCm}×{hCm}cm
+                              </text>
+                            </g>
+                          </g>
+                        );
+                      })}
 
-                      return (
-                        <g
-                          key={p.id}
-                          onClick={(ev) => {
-                            if (canvasMode === "crop") {
-                              ev.stopPropagation();
-                              setSelectedPieceId(p.id);
-                            }
-                          }}
-                        >
-                          <polygon
-                            points={pts}
-                            fill={isSel ? "#4F46E5" : isRef ? "#F59E0B" : "#10B981"}
-                            fillOpacity={showSourceImage ? (isSel ? 0.28 : 0.16) : 0.12}
-                            stroke={isSel ? "#4F46E5" : isRef ? "#D97706" : "#059669"}
-                            strokeWidth={isSel ? 2.6 : 2.0}
+                      {/* Saved & Active Knife Split Lines (Dao tách mảnh) */}
+                      {(options.knifeCuts ?? []).map((cut) => (
+                        <g key={cut.id} className="pointer-events-none">
+                          <line
+                            x1={cut.a.x}
+                            y1={cut.a.y}
+                            x2={cut.b.x}
+                            y2={cut.b.y}
+                            stroke="#FFFFFF"
+                            strokeWidth={4.2}
                             vectorEffect="non-scaling-stroke"
                           />
-                          {/* Extracted & Traced Internal Lines (Ly ben, đường cúp, túi) */}
-                          {(p.internalPathsPx ?? []).map((line, li) => (
-                            <polyline
-                              key={`${p.id}-int-${li}`}
-                              points={line.map((v) => `${v.x},${v.y}`).join(" ")}
-                              fill="none"
-                              stroke="#7C3AED"
-                              strokeWidth={1.8}
-                              strokeDasharray="5 3"
-                              vectorEffect="non-scaling-stroke"
-                              className="pointer-events-none"
+                          <line
+                            x1={cut.a.x}
+                            y1={cut.a.y}
+                            x2={cut.b.x}
+                            y2={cut.b.y}
+                            stroke="#E11D48"
+                            strokeWidth={2.2}
+                            strokeDasharray="6 3"
+                            vectorEffect="non-scaling-stroke"
+                          />
+                          <circle
+                            cx={cut.a.x}
+                            cy={cut.a.y}
+                            r={3.5}
+                            fill="#E11D48"
+                            stroke="#FFFFFF"
+                            strokeWidth={1.2}
+                          />
+                          <circle
+                            cx={cut.b.x}
+                            cy={cut.b.y}
+                            r={3.5}
+                            fill="#E11D48"
+                            stroke="#FFFFFF"
+                            strokeWidth={1.2}
+                          />
+                        </g>
+                      ))}
+                      {knifeDragStart && knifeDragEnd && (
+                        <g className="pointer-events-none">
+                          <line
+                            x1={knifeDragStart.x}
+                            y1={knifeDragStart.y}
+                            x2={knifeDragEnd.x}
+                            y2={knifeDragEnd.y}
+                            stroke="#F43F5E"
+                            strokeWidth={2.4}
+                            strokeDasharray="5 3"
+                            vectorEffect="non-scaling-stroke"
+                          />
+                          <circle
+                            cx={knifeDragStart.x}
+                            cy={knifeDragStart.y}
+                            r={4}
+                            fill="#F43F5E"
+                          />
+                          <circle
+                            cx={knifeDragEnd.x}
+                            cy={knifeDragEnd.y}
+                            r={4}
+                            fill="#F43F5E"
+                          />
+                        </g>
+                      )}
+
+                      {/* Live Interactive Trace Polyline Overlay (Đồ viền ngoài / Đồ nội vi) */}
+                      {tracePoints.length > 0 && (
+                        <g className="pointer-events-none">
+                          <polyline
+                            points={[
+                              ...tracePoints,
+                              ...(traceCursor ? [traceCursor] : []),
+                            ]
+                              .map((v) => `${v.x},${v.y}`)
+                              .join(" ")}
+                            fill={
+                              canvasMode === "trace-outer"
+                                ? "rgba(79,70,229,0.14)"
+                                : "none"
+                            }
+                            stroke={
+                              canvasMode === "trace-outer"
+                                ? "#4F46E5"
+                                : "#7C3AED"
+                            }
+                            strokeWidth={2.4}
+                            strokeDasharray={
+                              canvasMode === "trace-internal"
+                                ? "6 3"
+                                : undefined
+                            }
+                            vectorEffect="non-scaling-stroke"
+                          />
+                          {tracePoints.map((tp, ti) => (
+                            <circle
+                              key={`tp-${ti}`}
+                              cx={tp.x}
+                              cy={tp.y}
+                              r={
+                                (ti === 0 && canvasMode === "trace-outer"
+                                  ? 5.5
+                                  : 3.8) / Math.sqrt(zoom)
+                              }
+                              fill={
+                                ti === 0 && canvasMode === "trace-outer"
+                                  ? "#10B981"
+                                  : canvasMode === "trace-outer"
+                                    ? "#4F46E5"
+                                    : "#7C3AED"
+                              }
+                              stroke="#FFFFFF"
+                              strokeWidth={1.5 / Math.sqrt(zoom)}
                             />
                           ))}
-                          {/* Clean Piece Code + 1:1 Real Dimension Pill */}
-                          <g className="pointer-events-none">
-                            <text
-                              x={cx}
-                              y={cy - 4}
-                              textAnchor="middle"
-                              dominantBaseline="middle"
-                              fontSize={Math.max(11, Math.min(18, imgSize.w * 0.015))}
-                              fontFamily="monospace"
-                              fontWeight="800"
-                              fill="#0F172A"
-                              stroke="#FFFFFF"
-                              strokeWidth={3.5}
-                              paintOrder="stroke"
-                            >
-                              {p.code}
-                              {p.unfoldEdge !== "none" ? " ⇄" : ""}
-                            </text>
-                            <text
-                              x={cx}
-                              y={cy + 10}
-                              textAnchor="middle"
-                              dominantBaseline="middle"
-                              fontSize={Math.max(9.5, Math.min(13, imgSize.w * 0.011))}
-                              fontFamily="monospace"
-                              fontWeight="700"
-                              fill="#047857"
-                              stroke="#FFFFFF"
-                              strokeWidth={3}
-                              paintOrder="stroke"
-                            >
-                              {wCm}×{hCm}cm
-                            </text>
-                          </g>
                         </g>
-                      );
-                    })}
+                      )}
 
-                    {/* Saved & Active Knife Split Lines (Dao tách mảnh) */}
-                    {(options.knifeCuts ?? []).map((cut) => (
-                      <g key={cut.id} className="pointer-events-none">
-                        <line
-                          x1={cut.a.x}
-                          y1={cut.a.y}
-                          x2={cut.b.x}
-                          y2={cut.b.y}
-                          stroke="#FFFFFF"
-                          strokeWidth={4.2}
-                          vectorEffect="non-scaling-stroke"
-                        />
-                        <line
-                          x1={cut.a.x}
-                          y1={cut.a.y}
-                          x2={cut.b.x}
-                          y2={cut.b.y}
-                          stroke="#E11D48"
-                          strokeWidth={2.2}
-                          strokeDasharray="6 3"
-                          vectorEffect="non-scaling-stroke"
-                        />
-                        <circle
-                          cx={cut.a.x}
-                          cy={cut.a.y}
-                          r={3.5}
-                          fill="#E11D48"
-                          stroke="#FFFFFF"
-                          strokeWidth={1.2}
-                        />
-                        <circle
-                          cx={cut.b.x}
-                          cy={cut.b.y}
-                          r={3.5}
-                          fill="#E11D48"
-                          stroke="#FFFFFF"
-                          strokeWidth={1.2}
-                        />
-                      </g>
-                    ))}
-                    {knifeDragStart && knifeDragEnd && (
-                      <g className="pointer-events-none">
-                        <line
-                          x1={knifeDragStart.x}
-                          y1={knifeDragStart.y}
-                          x2={knifeDragEnd.x}
-                          y2={knifeDragEnd.y}
-                          stroke="#F43F5E"
-                          strokeWidth={2.4}
-                          strokeDasharray="5 3"
-                          vectorEffect="non-scaling-stroke"
-                        />
-                        <circle cx={knifeDragStart.x} cy={knifeDragStart.y} r={4} fill="#F43F5E" />
-                        <circle cx={knifeDragEnd.x} cy={knifeDragEnd.y} r={4} fill="#F43F5E" />
-                      </g>
-                    )}
-
-                    {/* Live Interactive Trace Polyline Overlay (Đồ viền ngoài / Đồ nội vi) */}
-                    {tracePoints.length > 0 && (
-                      <g className="pointer-events-none">
-                        <polyline
-                          points={[
-                            ...tracePoints,
-                            ...(traceCursor ? [traceCursor] : []),
-                          ]
-                            .map((v) => `${v.x},${v.y}`)
-                            .join(" ")}
-                          fill={
-                            canvasMode === "trace-outer"
-                              ? "rgba(79,70,229,0.14)"
-                              : "none"
-                          }
-                          stroke={
-                            canvasMode === "trace-outer" ? "#4F46E5" : "#7C3AED"
-                          }
-                          strokeWidth={2.4}
-                          strokeDasharray={
-                            canvasMode === "trace-internal" ? "6 3" : undefined
-                          }
-                          vectorEffect="non-scaling-stroke"
-                        />
-                        {tracePoints.map((tp, ti) => (
-                          <circle
-                            key={`tp-${ti}`}
-                            cx={tp.x}
-                            cy={tp.y}
-                            r={(ti === 0 && canvasMode === "trace-outer" ? 5.5 : 3.8) / Math.sqrt(zoom)}
-                            fill={
-                              ti === 0 && canvasMode === "trace-outer"
-                                ? "#10B981"
-                                : canvasMode === "trace-outer"
-                                  ? "#4F46E5"
-                                  : "#7C3AED"
-                            }
-                            stroke="#FFFFFF"
-                            strokeWidth={1.5 / Math.sqrt(zoom)}
+                      {/* 2-Point Calibration Ruler Line */}
+                      {calPointA && calPointB && calPixelDist > 2 && (
+                        <g className="pointer-events-none">
+                          <line
+                            x1={calPointA.x}
+                            y1={calPointA.y}
+                            x2={calPointB.x}
+                            y2={calPointB.y}
+                            stroke="#F59E0B"
+                            strokeWidth={2.6}
+                            strokeDasharray="6 3"
+                            vectorEffect="non-scaling-stroke"
                           />
-                        ))}
-                      </g>
-                    )}
-
-                    {/* 2-Point Calibration Ruler Line */}
-                    {calPointA && calPointB && calPixelDist > 2 && (
-                      <g className="pointer-events-none">
-                        <line
-                          x1={calPointA.x}
-                          y1={calPointA.y}
-                          x2={calPointB.x}
-                          y2={calPointB.y}
-                          stroke="#F59E0B"
-                          strokeWidth={2.6}
-                          strokeDasharray="6 3"
-                          vectorEffect="non-scaling-stroke"
-                        />
-                        <circle cx={calPointA.x} cy={calPointA.y} r={5} fill="#D97706" stroke="#FFFFFF" strokeWidth={1.5} />
-                        <circle cx={calPointB.x} cy={calPointB.y} r={5} fill="#D97706" stroke="#FFFFFF" strokeWidth={1.5} />
-                        <text
-                          x={(calPointA.x + calPointB.x) / 2}
-                          y={(calPointA.y + calPointB.y) / 2 - 10}
-                          textAnchor="middle"
-                          fontSize={14}
-                          fontFamily="monospace"
-                          fontWeight="800"
-                          fill="#92400E"
-                          stroke="#FFFFFF"
-                          strokeWidth={4}
-                          paintOrder="stroke"
-                        >
-                          {rulerRealLengthCm} cm ({calPixelDist.toFixed(0)} px)
-                        </text>
-                      </g>
-                    )}
-                  </svg>
+                          <circle
+                            cx={calPointA.x}
+                            cy={calPointA.y}
+                            r={5}
+                            fill="#D97706"
+                            stroke="#FFFFFF"
+                            strokeWidth={1.5}
+                          />
+                          <circle
+                            cx={calPointB.x}
+                            cy={calPointB.y}
+                            r={5}
+                            fill="#D97706"
+                            stroke="#FFFFFF"
+                            strokeWidth={1.5}
+                          />
+                          <text
+                            x={(calPointA.x + calPointB.x) / 2}
+                            y={(calPointA.y + calPointB.y) / 2 - 10}
+                            textAnchor="middle"
+                            fontSize={14}
+                            fontFamily="monospace"
+                            fontWeight="800"
+                            fill="#92400E"
+                            stroke="#FFFFFF"
+                            strokeWidth={4}
+                            paintOrder="stroke"
+                          >
+                            {rulerRealLengthCm} cm ({calPixelDist.toFixed(0)}{" "}
+                            px)
+                          </text>
+                        </g>
+                      )}
+                    </svg>
                   </div>
 
                   {/* Dedicated Non-Overlapping Bottom Status & Hint Bar (NEVER covers bottom hem of image!) */}
@@ -1987,7 +2159,8 @@ export function ImageDigitizerModal({
                                 : "Kéo chuột trái nối 2 điểm chuẩn kích thước thực tế trên ảnh"}
                     </span>
                     <span className="font-mono text-[10px] text-slate-500">
-                      Zoom {Math.round(zoom * 100)}% • {sourceLabel} • {imgSize.w}×{imgSize.h}px
+                      Zoom {Math.round(zoom * 100)}% • {sourceLabel} •{" "}
+                      {imgSize.w}×{imgSize.h}px
                     </span>
                   </div>
                 </div>

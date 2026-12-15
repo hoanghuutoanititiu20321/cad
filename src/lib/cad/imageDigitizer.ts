@@ -82,7 +82,7 @@ export interface DigitizeOptions {
 
 export const DEFAULT_DIGITIZE_OPTIONS: DigitizeOptions = {
   threshold: 42,
-  closeGapPx: 0,
+  closeGapPx: 2,
   separateGapPx: 1,
   minAreaPct: 0.45,
   simplifyPx: 1.5,
@@ -978,7 +978,9 @@ export function extractPiecesFromImageData(
     }
   }
 
-  // 3. Morphological closing bridges dashed outlines & pinholes cleanly
+  // 3. Smart dashed-outline bridging (morphological closing)
+  // Bridges dashed cut lines (e.g. outer hem allowance lines with 2-3px dash gaps) so exterior flood-fill
+  // traces the TRUE outermost cut hem instead of leaking into inner seam lines!
   const closeR = Math.max(0, Math.min(4, Math.round(options.closeGapPx)));
   const closedMask =
     closeR > 0 ? erodeMask(dilateMask(rawMask, rw, rh, closeR), rw, rh, closeR) : rawMask;
@@ -1358,64 +1360,276 @@ function unfoldPolygonHorizontal(
   return [...cleanOuter, ...mirrored];
 }
 
-/**
- * Exact line-line miter offset (+offsetMm = outward, -offsetMm = inward) preserving 100% sharp 90° corners!
- */
-function offsetClosedPolygonSafe(verts: Point2D[], offsetMm: number): Point2D[] {
-  const n = verts.length;
-  if (n < 3 || Math.abs(offsetMm) < 0.05) return verts;
-
-  // Signed area in SVG Y-down coords: > 0 means clockwise
+function signedPolygonArea2(verts: Point2D[]): number {
   let area2 = 0;
-  for (let i = 0; i < n; i++) {
+  for (let i = 0; i < verts.length; i++) {
     const a = verts[i];
-    const b = verts[(i + 1) % n];
+    const b = verts[(i + 1) % verts.length];
     area2 += a.x * b.y - b.x * a.y;
   }
-  const sign = area2 >= 0 ? 1 : -1;
+  return area2;
+}
 
-  // Build shifted infinite edge lines
-  const shiftedLines: Array<{ p: Point2D; d: Point2D; nrm: Point2D }> = [];
+function ensureClockwiseWinding(verts: Point2D[]): Point2D[] {
+  if (verts.length < 3) return verts;
+  return signedPolygonArea2(verts) >= 0 ? [...verts] : [...verts].reverse();
+}
+
+/**
+ * Clean micro-edges and near-collinear jags (< minEdgeMm) before offsetting so tiny raster steps
+ * never invert normals or cause bow-tie loops during inward seam allowance offset!
+ */
+function cleanPolygonVertices(verts: Point2D[], minEdgeMm = 3.0): Point2D[] {
+  let pts = ensureClockwiseWinding(verts);
+  for (let pass = 0; pass < 3; pass++) {
+    if (pts.length <= 4) break;
+    const next: Point2D[] = [];
+    for (let i = 0; i < pts.length; i++) {
+      const prev = next.length > 0 ? next[next.length - 1] : pts[pts.length - 1];
+      const curr = pts[i];
+      const nxt = pts[(i + 1) % pts.length];
+      const dPrev = Math.hypot(curr.x - prev.x, curr.y - prev.y);
+      if (dPrev < minEdgeMm * 0.65 && next.length > 0) continue;
+
+      // Drop nearly collinear micro-steps (> 173 deg) when both flanking edges are short
+      const v1x = prev.x - curr.x;
+      const v1y = prev.y - curr.y;
+      const v2x = nxt.x - curr.x;
+      const v2y = nxt.y - curr.y;
+      const l1 = Math.hypot(v1x, v1y);
+      const l2 = Math.hypot(v2x, v2y);
+      if (l1 > 1e-4 && l2 > 1e-4) {
+        const dot = Math.max(-1, Math.min(1, (v1x * v2x + v1y * v2y) / (l1 * l2)));
+        const angleDeg = (Math.acos(dot) * 180) / Math.PI;
+        if (angleDeg > 173 && Math.min(l1, l2) < minEdgeMm * 3) {
+          continue;
+        }
+      }
+      next.push(curr);
+    }
+    if (
+      next.length > 3 &&
+      Math.hypot(
+        next[0].x - next[next.length - 1].x,
+        next[0].y - next[next.length - 1].y
+      ) <
+        minEdgeMm * 0.65
+    ) {
+      next.pop();
+    }
+    if (next.length === pts.length || next.length < 3) break;
+    pts = next;
+  }
+  return pts;
+}
+
+function segmentIntersectionStrict(
+  a: Point2D,
+  b: Point2D,
+  c: Point2D,
+  d: Point2D
+): Point2D | null {
+  const rX = b.x - a.x;
+  const rY = b.y - a.y;
+  const sX = d.x - c.x;
+  const sY = d.y - c.y;
+  const denom = rX * sY - rY * sX;
+  if (Math.abs(denom) < 1e-6) return null;
+  const qpX = c.x - a.x;
+  const qpY = c.y - a.y;
+  const t = (qpX * sY - qpY * sX) / denom;
+  const u = (qpX * rY - qpY * rX) / denom;
+  if (t > 1e-4 && t < 1 - 1e-4 && u > 1e-4 && u < 1 - 1e-4) {
+    return pt(a.x + t * rX, a.y + t * rY);
+  }
+  return null;
+}
+
+/**
+ * Remove every self-intersection bow-tie loop from a closed polygon (keeps the larger main contour!).
+ * Eliminates Gerber/Optitex "SWAP BỊ LỖI" twisted corner loops 100%!
+ */
+function removePolygonSelfIntersections(poly: Point2D[]): Point2D[] {
+  let pts = [...poly];
+  for (let iter = 0; iter < 24; iter++) {
+    const n = pts.length;
+    if (n < 4) break;
+    let found = false;
+    for (let i = 0; i < n && !found; i++) {
+      const a = pts[i];
+      const b = pts[(i + 1) % n];
+      for (let j = i + 2; j < n; j++) {
+        if (i === 0 && j === n - 1) continue; // adjacent wrap-around edges
+        const c = pts[j];
+        const d = pts[(j + 1) % n];
+        const inter = segmentIntersectionStrict(a, b, c, d);
+        if (!inter) continue;
+
+        // Split into 2 closed sub-loops at intersection point and keep the larger area main body!
+        const loopA: Point2D[] = [inter, ...pts.slice(i + 1, j + 1)];
+        const loopB: Point2D[] = [inter, ...pts.slice(j + 1), ...pts.slice(0, i + 1)];
+        const areaA = Math.abs(signedPolygonArea2(loopA));
+        const areaB = Math.abs(signedPolygonArea2(loopB));
+        pts = areaA >= areaB ? loopA : loopB;
+        found = true;
+        break;
+      }
+    }
+    if (!found) break;
+  }
+  return ensureClockwiseWinding(pts);
+}
+
+/**
+ * Find closest point on a closed polygon boundary to target point `q`.
+ */
+function closestPointOnPolygon(poly: Point2D[], q: Point2D): Point2D {
+  let best = poly[0];
+  let bestD2 = Infinity;
+  const n = poly.length;
   for (let i = 0; i < n; i++) {
-    const a = verts[i];
-    const b = verts[(i + 1) % n];
+    const a = poly[i];
+    const b = poly[(i + 1) % n];
+    const dx = b.x - a.x;
+    const dy = b.y - a.y;
+    const lenSq = dx * dx + dy * dy;
+    const t =
+      lenSq < 1e-9
+        ? 0
+        : Math.max(0, Math.min(1, ((q.x - a.x) * dx + (q.y - a.y) * dy) / lenSq));
+    const px = a.x + t * dx;
+    const py = a.y + t * dy;
+    const d2 = (q.x - px) ** 2 + (q.y - py) ** 2;
+    if (d2 < bestD2) {
+      bestD2 = d2;
+      best = pt(px, py);
+    }
+  }
+  return best;
+}
+
+/**
+ * Exact loop-free miter offset (+offsetMm = outward, -offsetMm = inward):
+ * 1. Cleans micro-edges and ensures consistent winding.
+ * 2. Prevents miter spikes on shallow curves / acute corners.
+ * 3. Collapses inverted edges where inward offset exceeds local width.
+ * 4. Snips all self-intersection bow-tie loops so Gerber/Optitex SWAP works 100% cleanly!
+ */
+function offsetClosedPolygonSafe(verts: Point2D[], offsetMm: number): Point2D[] {
+  const cleaned = cleanPolygonVertices(verts, 2.5);
+  const n = cleaned.length;
+  if (n < 3 || Math.abs(offsetMm) < 0.05) return cleaned;
+
+  const sign = signedPolygonArea2(cleaned) >= 0 ? 1 : -1;
+
+  const shiftedLines: Array<{
+    p: Point2D;
+    d: Point2D;
+    u: Point2D;
+    nrm: Point2D;
+    len: number;
+  }> = [];
+  for (let i = 0; i < n; i++) {
+    const a = cleaned[i];
+    const b = cleaned[(i + 1) % n];
     const dx = b.x - a.x;
     const dy = b.y - a.y;
     const len = Math.hypot(dx, dy) || 1;
-    const nx = (sign * dy) / len;
-    const ny = (-sign * dx) / len;
+    const ux = dx / len;
+    const uy = dy / len;
+    const nx = sign * uy;
+    const ny = -sign * ux;
     shiftedLines.push({
       p: { x: a.x + nx * offsetMm, y: a.y + ny * offsetMm },
       d: { x: dx, y: dy },
+      u: { x: ux, y: uy },
       nrm: { x: nx, y: ny },
+      len,
     });
   }
 
-  const maxMiterDist = Math.abs(offsetMm) * 2.8;
-  const out: Point2D[] = [];
+  const maxMiterDist = Math.abs(offsetMm) * 1.9;
+  const rawOut: Point2D[] = [];
   for (let i = 0; i < n; i++) {
     const l1 = shiftedLines[(i - 1 + n) % n];
     const l2 = shiftedLines[i];
+    const sinTheta = l1.u.x * l2.u.y - l1.u.y * l2.u.x;
+    if (Math.abs(sinTheta) < 0.08) {
+      // Nearly collinear: average outward/inward normal smoothly (zero miter shooting!)
+      const nx = (l1.nrm.x + l2.nrm.x) * 0.5;
+      const ny = (l1.nrm.y + l2.nrm.y) * 0.5;
+      const nl = Math.hypot(nx, ny) || 1;
+      rawOut.push(
+        pt(
+          cleaned[i].x + (nx / nl) * offsetMm,
+          cleaned[i].y + (ny / nl) * offsetMm
+        )
+      );
+      continue;
+    }
+
     const det = l1.d.x * l2.d.y - l1.d.y * l2.d.x;
-    if (Math.abs(det) < 1e-4) {
-      out.push(pt(l2.p.x, l2.p.y));
+    const t =
+      ((l2.p.x - l1.p.x) * l2.d.y - (l2.p.y - l1.p.y) * l2.d.x) / det;
+    const ix = l1.p.x + t * l1.d.x;
+    const iy = l1.p.y + t * l1.d.y;
+    const dist = Math.hypot(ix - cleaned[i].x, iy - cleaned[i].y);
+    if (dist <= maxMiterDist) {
+      rawOut.push(pt(ix, iy));
     } else {
-      const t =
-        ((l2.p.x - l1.p.x) * l2.d.y - (l2.p.y - l1.p.y) * l2.d.x) / det;
-      const ix = l1.p.x + t * l1.d.x;
-      const iy = l1.p.y + t * l1.d.y;
-      const dist = Math.hypot(ix - verts[i].x, iy - verts[i].y);
-      if (dist <= maxMiterDist) {
-        out.push(pt(ix, iy));
-      } else {
-        const vx = ix - verts[i].x;
-        const vy = iy - verts[i].y;
-        const scale = maxMiterDist / (dist || 1);
-        out.push(pt(verts[i].x + vx * scale, verts[i].y + vy * scale));
-      }
+      const vx = ix - cleaned[i].x;
+      const vy = iy - cleaned[i].y;
+      const scale = maxMiterDist / (dist || 1);
+      rawOut.push(pt(cleaned[i].x + vx * scale, cleaned[i].y + vy * scale));
     }
   }
-  return out;
+
+  // Collapse any edges whose direction reversed relative to the source edge (typical bow-tie trigger!)
+  let working = rawOut;
+  let origRefs = cleaned;
+  for (let pass = 0; pass < 6; pass++) {
+    const m = working.length;
+    if (m <= 3) break;
+    let invertedIdx = -1;
+    for (let i = 0; i < m; i++) {
+      const a = working[i];
+      const b = working[(i + 1) % m];
+      const oa = origRefs[i];
+      const ob = origRefs[(i + 1) % m];
+      const dot = (b.x - a.x) * (ob.x - oa.x) + (b.y - a.y) * (ob.y - oa.y);
+      if (dot <= 0) {
+        invertedIdx = i;
+        break;
+      }
+    }
+    if (invertedIdx === -1) break;
+    const nextIdx = (invertedIdx + 1) % m;
+    const mid = pt(
+      (working[invertedIdx].x + working[nextIdx].x) * 0.5,
+      (working[invertedIdx].y + working[nextIdx].y) * 0.5
+    );
+    const midOrig = pt(
+      (origRefs[invertedIdx].x + origRefs[nextIdx].x) * 0.5,
+      (origRefs[invertedIdx].y + origRefs[nextIdx].y) * 0.5
+    );
+    const nextW: Point2D[] = [];
+    const nextO: Point2D[] = [];
+    for (let i = 0; i < m; i++) {
+      if (i === invertedIdx) {
+        nextW.push(mid);
+        nextO.push(midOrig);
+      } else if (i !== nextIdx) {
+        nextW.push(working[i]);
+        nextO.push(origRefs[i]);
+      }
+    }
+    working = nextW;
+    origRefs = nextO;
+  }
+
+  // Final guaranteed self-intersection loop removal + micro-edge cleanup
+  const noLoops = removePolygonSelfIntersections(working);
+  return cleanPolygonVertices(noLoops, 2.0);
 }
 
 /**
@@ -1516,10 +1730,14 @@ export function buildDigitizedGradingResult(
   // with generous 110 mm spacing so S-M-L-XL nested grading rings NEVER collide!
   interface PreparedPiece {
     raw: ExtractedRawPiece;
-    basePolyMm: Point2D[];
+    baseCutMm: Point2D[];
+    baseSewMm: Point2D[];
+    /** Per-vertex anchor on `baseCutMm` + exact perpendicular offset vector so ALL graded sizes keep constant SA & 0 loops! */
+    sewAnchors: Array<{ anchor: Point2D; offsetVec: Point2D }>;
     baseInternalsMm: Point2D[][];
-    /** Corner vertex indices frozen ONCE from Base Size so S, M, L, XL NEVER diverge in smoothness! */
-    baseCornerIndices: number[];
+    /** Frozen corner indices for Cut & Sew independently so Gerber/Optitex SWAP stays 100% consistent across S–XL! */
+    baseCutCorners: number[];
+    baseSewCorners: number[];
     centroidMm: Point2D;
     widthMm: number;
     heightMm: number;
@@ -1573,20 +1791,44 @@ export function buildDigitizedGradingResult(
       cursorY += rowMaxH + gapY;
       rowMaxH = 0;
     }
-    const placedPoly = item.polyMm.map((q) => pt(q.x + cursorX, q.y + cursorY));
+    const placedRaw = cleanPolygonVertices(
+      item.polyMm.map((q) => pt(q.x + cursorX, q.y + cursorY)),
+      2.5
+    );
     const placedInternals = item.internalsMm.map((line) =>
       line.map((q) => pt(q.x + cursorX, q.y + cursorY))
     );
-    const bbox = computeBoundingBoxFromPoints(placedPoly);
+    let baseCutMm: Point2D[];
+    let baseSewMm: Point2D[];
+    if (cfg.imageIncludesSeamAllowance) {
+      baseCutMm = placedRaw;
+      baseSewMm = saMm > 0 ? offsetClosedPolygonSafe(placedRaw, -saMm) : placedRaw;
+    } else {
+      baseSewMm = placedRaw;
+      baseCutMm = saMm > 0 ? offsetClosedPolygonSafe(placedRaw, saMm) : placedRaw;
+    }
+
+    const sewAnchors = baseSewMm.map((sv) => {
+      const anchor = closestPointOnPolygon(baseCutMm, sv);
+      return {
+        anchor,
+        offsetVec: pt(sv.x - anchor.x, sv.y - anchor.y),
+      };
+    });
+
+    const bbox = computeBoundingBoxFromPoints(baseCutMm);
     const centroidMm = pt(
       (bbox.minX + bbox.maxX) / 2,
       (bbox.minY + bbox.maxY) / 2
     );
     prepared.push({
       raw: item.raw,
-      basePolyMm: placedPoly,
+      baseCutMm,
+      baseSewMm,
+      sewAnchors,
       baseInternalsMm: placedInternals,
-      baseCornerIndices: detectCornerIndices(placedPoly, 148),
+      baseCutCorners: detectCornerIndices(baseCutMm, 148),
+      baseSewCorners: detectCornerIndices(baseSewMm, 148),
       centroidMm,
       widthMm: item.w,
       heightMm: item.h,
@@ -1625,40 +1867,43 @@ export function buildDigitizedGradingResult(
       const scaleX = Math.max(0.65, (prep.widthMm + deltaWmm) / prep.widthMm);
       const scaleY = Math.max(0.7, (prep.heightMm + deltaHmm) / prep.heightMm);
 
-      const gradedBase = prep.basePolyMm.map((v) =>
+      const cutVerts = prep.baseCutMm.map((v) =>
         pt(
           prep.centroidMm.x + (v.x - prep.centroidMm.x) * scaleX,
           prep.centroidMm.y + (v.y - prep.centroidMm.y) * scaleY
         )
       );
-
-      let sewVerts: Point2D[];
-      let cutVerts: Point2D[];
-      if (cfg.imageIncludesSeamAllowance) {
-        cutVerts = gradedBase;
-        sewVerts = saMm > 0 ? offsetClosedPolygonSafe(gradedBase, -saMm) : gradedBase;
-      } else {
-        sewVerts = gradedBase;
-        cutVerts = saMm > 0 ? offsetClosedPolygonSafe(gradedBase, saMm) : gradedBase;
-      }
+      const sewVerts =
+        saMm > 0
+          ? prep.sewAnchors.map(({ anchor, offsetVec }) =>
+              pt(
+                prep.centroidMm.x +
+                  (anchor.x - prep.centroidMm.x) * scaleX +
+                  offsetVec.x,
+                prep.centroidMm.y +
+                  (anchor.y - prep.centroidMm.y) * scaleY +
+                  offsetVec.y
+              )
+            )
+          : cutVerts;
 
       const sewPath = closedPolygonToVectorPath(
         `${prep.raw.id}-sew`,
         "sew",
         sewVerts,
         cfg.smoothCurves,
-        prep.baseCornerIndices
+        prep.baseSewCorners
       );
       const cutPath = closedPolygonToVectorPath(
         `${prep.raw.id}-cut`,
         "cut",
         cutVerts,
         cfg.smoothCurves,
-        prep.baseCornerIndices
+        prep.baseCutCorners
       );
 
       const bbox = computePathsBoundingBox([cutPath]);
-      const corners = prep.baseCornerIndices;
+      const corners = prep.baseSewCorners;
       const keyPtsIdx =
         corners.length >= 2
           ? corners.slice(0, 4)

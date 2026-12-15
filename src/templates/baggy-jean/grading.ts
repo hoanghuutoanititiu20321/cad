@@ -81,6 +81,7 @@ export function generateBaggyJeanGrading(
     frontRise: roundCm(base.frontRise + xlDelta * frontRiseStep, 2),
     backRise: roundCm(base.backRise + xlDelta * backRiseStep, 2),
     inseam: roundCm(base.inseam + xlDelta * inseamStep, 2),
+    outseam: roundCm(base.outseam + xlDelta * inseamStep, 2),
   };
 
   const xlProbe = generateBaggyJeanGeometry(xlParams, {
@@ -127,6 +128,7 @@ export function generateBaggyJeanGrading(
       2
     );
     const sizeInseam = roundCm(Math.max(55, base.inseam + step * inseamStep), 2);
+    const sizeOutseam = roundCm(Math.max(74, base.outseam + step * inseamStep), 2);
 
     const sizeParams: ParamValues = {
       ...rawBaseParams,
@@ -138,6 +140,7 @@ export function generateBaggyJeanGrading(
       frontRise: sizeFrontRise,
       backRise: sizeBackRise,
       inseam: sizeInseam,
+      outseam: sizeOutseam,
     };
 
     const geometry = generateBaggyJeanGeometry(sizeParams, {
@@ -148,7 +151,7 @@ export function generateBaggyJeanGrading(
       autoSmooth,
     });
 
-    const outseamCm = roundCm(sizeInseam + sizeFrontRise - 1.0, 1);
+    const outseamCm = roundCm(sizeOutseam, 1);
 
     return {
       size: def.code,

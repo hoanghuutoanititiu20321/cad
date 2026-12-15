@@ -15,9 +15,12 @@ import {
   Eye,
   EyeOff,
   FlipHorizontal2,
+  Hand,
   ImageUp,
   Layers,
   Maximize,
+  PanelLeftClose,
+  PanelLeftOpen,
   PenTool,
   Ruler,
   ScanLine,
@@ -27,6 +30,8 @@ import {
   Trash2,
   Undo2,
   Wand2,
+  ZoomIn,
+  ZoomOut,
 } from "lucide-react";
 import {
   buildDigitizedGradingResult,
@@ -80,7 +85,8 @@ type CanvasMode =
   | "calibrate"
   | "knife"
   | "trace-outer"
-  | "trace-internal";
+  | "trace-internal"
+  | "pan";
 
 const MAX_PROCESS_DIM = 1100;
 
@@ -102,6 +108,7 @@ export function ImageDigitizerModal({
   const [canvasMode, setCanvasMode] = useState<CanvasMode>("crop");
   const [showSourceImage, setShowSourceImage] = useState(true);
   const [sidebarTab, setSidebarTab] = useState<"setup" | "pieces">("setup");
+  const [sidebarOpen, setSidebarOpen] = useState(true);
 
   // Drag states on SVG overlay (crop box drawing, 2-point ruler calibration, knife split line, OR interactive Trace!)
   const [dragCropStart, setDragCropStart] = useState<Point2D | null>(null);
@@ -117,6 +124,15 @@ export function ImageDigitizerModal({
   const [manualInternalsByPiece, setManualInternalsByPiece] = useState<
     Record<string, Point2D[][]>
   >({});
+
+  // Interactive Zoom & Pan state (100% .. 600% for precision Tracing / Knife Splitting)
+  const [zoom, setZoom] = useState<number>(1);
+  const [pan, setPan] = useState<Point2D>({ x: 0, y: 0 });
+  const [panDragState, setPanDragState] = useState<{
+    clientX: number;
+    clientY: number;
+    startPan: Point2D;
+  } | null>(null);
 
   // 1:1 Scaling mode: either 2-point ruler OR reference piece target height
   const [calMode, setCalMode] = useState<"piece-ref" | "two-point">("piece-ref");
@@ -182,6 +198,8 @@ export function ImageDigitizerModal({
       setManualTracedPieces([]);
       setManualInternalsByPiece({});
       setSelectedPieceId(null);
+      setZoom(1);
+      setPan({ x: 0, y: 0 });
     };
     img.onerror = () => {
       setLoadError("Không thể đọc file ảnh. Vui lòng chọn ảnh PNG, JPG hoặc WebP hợp lệ.");
@@ -300,21 +318,88 @@ export function ImageDigitizerModal({
 
   const activePieceCount = pieces.filter((p) => p.enabled).length;
 
-  // Map pointer position to exact source-image pixel coords inside SVG
-  const clientToImgPx = (e: React.PointerEvent<SVGSVGElement>): Point2D | null => {
+  // Dynamic padded SVG viewBox supporting smooth 100%..600% zoom & pan (with 5% safe margin around all 4 edges!)
+  const viewBoxRect = useMemo(() => {
+    const baseW = imgSize.w * 1.1;
+    const baseH = imgSize.h * 1.1;
+    const vbW = baseW / zoom;
+    const vbH = baseH / zoom;
+    const cx = imgSize.w / 2 + pan.x;
+    const cy = imgSize.h / 2 + pan.y;
+    return {
+      x: cx - vbW / 2,
+      y: cy - vbH / 2,
+      w: vbW,
+      h: vbH,
+    };
+  }, [imgSize.w, imgSize.h, zoom, pan.x, pan.y]);
+
+  const clampPan = useCallback(
+    (nextPan: Point2D, targetZoom: number): Point2D => {
+      if (targetZoom <= 1.01) return { x: 0, y: 0 };
+      const maxX = (imgSize.w * 0.55) * (1 - 1 / targetZoom) + imgSize.w * 0.12;
+      const maxY = (imgSize.h * 0.55) * (1 - 1 / targetZoom) + imgSize.h * 0.12;
+      return {
+        x: Math.max(-maxX, Math.min(maxX, nextPan.x)),
+        y: Math.max(-maxY, Math.min(maxY, nextPan.y)),
+      };
+    },
+    [imgSize.w, imgSize.h]
+  );
+
+  // Map pointer position to exact source-image pixel coords inside zoomed/panned SVG viewBox
+  const clientToImgPx = (
+    e: Pick<React.PointerEvent<SVGSVGElement>, "clientX" | "clientY">,
+    clampToImage = true
+  ): Point2D | null => {
     const svg = svgRef.current;
     if (!svg) return null;
     const rect = svg.getBoundingClientRect();
     if (rect.width <= 0 || rect.height <= 0) return null;
-    // Account for preserveAspectRatio="xMidYMid meet"
-    const scale = Math.min(rect.width / imgSize.w, rect.height / imgSize.h);
-    const renderedW = imgSize.w * scale;
-    const renderedH = imgSize.h * scale;
+    const scale = Math.min(rect.width / viewBoxRect.w, rect.height / viewBoxRect.h);
+    const renderedW = viewBoxRect.w * scale;
+    const renderedH = viewBoxRect.h * scale;
     const padX = (rect.width - renderedW) / 2;
     const padY = (rect.height - renderedH) / 2;
-    const x = Math.max(0, Math.min(imgSize.w, (e.clientX - rect.left - padX) / scale));
-    const y = Math.max(0, Math.min(imgSize.h, (e.clientY - rect.top - padY) / scale));
+    const rawX = viewBoxRect.x + (e.clientX - rect.left - padX) / scale;
+    const rawY = viewBoxRect.y + (e.clientY - rect.top - padY) / scale;
+    const x = clampToImage ? Math.max(0, Math.min(imgSize.w, rawX)) : rawX;
+    const y = clampToImage ? Math.max(0, Math.min(imgSize.h, rawY)) : rawY;
     return { x: roundCm(x, 1), y: roundCm(y, 1) };
+  };
+
+  const handleZoomBy = (factor: number, anchorClient?: { clientX: number; clientY: number }) => {
+    const nextZoom = Math.max(1, Math.min(6, Math.round(zoom * factor * 100) / 100));
+    if (nextZoom <= 1.01) {
+      setZoom(1);
+      setPan({ x: 0, y: 0 });
+      return;
+    }
+    if (anchorClient && svgRef.current) {
+      const imgPt = clientToImgPx(anchorClient, false);
+      if (imgPt) {
+        const ratio = 1 - zoom / nextZoom;
+        const nextPan = clampPan(
+          {
+            x: pan.x + (imgPt.x - (imgSize.w / 2 + pan.x)) * ratio,
+            y: pan.y + (imgPt.y - (imgSize.h / 2 + pan.y)) * ratio,
+          },
+          nextZoom
+        );
+        setZoom(nextZoom);
+        setPan(nextPan);
+        return;
+      }
+    }
+    setZoom(nextZoom);
+    setPan((prev) => clampPan(prev, nextZoom));
+  };
+
+  const handleSvgWheel = (e: React.WheelEvent<SVGSVGElement>) => {
+    if (!imageData) return;
+    e.preventDefault();
+    const factor = e.deltaY < 0 ? 1.2 : 1 / 1.2;
+    handleZoomBy(factor, { clientX: e.clientX, clientY: e.clientY });
   };
 
   const commitCurrentTrace = () => {
@@ -371,17 +456,36 @@ export function ImageDigitizerModal({
   };
 
   const handleSvgPointerDown = (e: React.PointerEvent<SVGSVGElement>) => {
-    if (!imageData || e.button !== 0) return;
+    if (!imageData) return;
+
+    // Support Pan via Hand tool, Middle mouse button, Right mouse button, or Alt+Left drag
+    if (
+      canvasMode === "pan" ||
+      e.button === 1 ||
+      e.button === 2 ||
+      (e.button === 0 && e.altKey)
+    ) {
+      e.preventDefault();
+      e.currentTarget.setPointerCapture(e.pointerId);
+      setPanDragState({
+        clientX: e.clientX,
+        clientY: e.clientY,
+        startPan: { ...pan },
+      });
+      return;
+    }
+
+    if (e.button !== 0) return;
     const pos = clientToImgPx(e);
     if (!pos) return;
 
     if (canvasMode === "trace-outer" || canvasMode === "trace-internal") {
-      // Clicking very close to first point in trace-outer closes polygon cleanly!
+      // Clicking very close to first point in trace-outer closes polygon cleanly (scaled inversely with zoom!)
       if (
         canvasMode === "trace-outer" &&
         tracePoints.length >= 3 &&
         Math.hypot(pos.x - tracePoints[0].x, pos.y - tracePoints[0].y) <
-          Math.max(10, imgSize.w * 0.015)
+          Math.max(4, (imgSize.w * 0.015) / zoom)
       ) {
         commitCurrentTrace();
         return;
@@ -408,6 +512,24 @@ export function ImageDigitizerModal({
 
   const handleSvgPointerMove = (e: React.PointerEvent<SVGSVGElement>) => {
     if (!imageData) return;
+
+    if (panDragState && svgRef.current) {
+      const rect = svgRef.current.getBoundingClientRect();
+      const scale = Math.min(rect.width / viewBoxRect.w, rect.height / viewBoxRect.h);
+      const dxPx = (e.clientX - panDragState.clientX) / Math.max(0.05, scale);
+      const dyPx = (e.clientY - panDragState.clientY) / Math.max(0.05, scale);
+      setPan(
+        clampPan(
+          {
+            x: panDragState.startPan.x - dxPx,
+            y: panDragState.startPan.y - dyPx,
+          },
+          zoom
+        )
+      );
+      return;
+    }
+
     const pos = clientToImgPx(e);
     if (!pos) return;
 
@@ -439,6 +561,10 @@ export function ImageDigitizerModal({
   const handleSvgPointerUp = (e: React.PointerEvent<SVGSVGElement>) => {
     if (e.currentTarget.hasPointerCapture(e.pointerId)) {
       e.currentTarget.releasePointerCapture(e.pointerId);
+    }
+    if (panDragState) {
+      setPanDragState(null);
+      return;
     }
     if (canvasMode === "knife" && knifeDragStart && knifeDragEnd) {
       const dist = Math.hypot(
@@ -537,24 +663,24 @@ export function ImageDigitizerModal({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-w-6xl p-0">
-        <DialogHeader>
+      <DialogContent className="flex flex-col w-[98vw] max-w-[98vw] h-[95vh] max-h-[95vh] p-0 rounded-xl gap-0">
+        <DialogHeader className="px-4 py-2 shrink-0">
           <div className="flex flex-wrap items-center justify-between gap-2 pr-8">
-            <div className="flex items-center gap-2.5">
-              <span className="flex size-8 items-center justify-center rounded-lg bg-indigo-50 text-[#4F46E5] border border-indigo-200">
-                <ScanLine className="size-4" />
+            <div className="flex items-center gap-2 min-w-0">
+              <span className="flex size-7 shrink-0 items-center justify-center rounded-lg bg-indigo-50 text-[#4F46E5] border border-indigo-200">
+                <ScanLine className="size-3.5" />
               </span>
-              <div>
-                <DialogTitle>
-                  Phóng Rập Từ Hình Ảnh 2D (2D Pattern Image Digitizer 1:1)
+              <div className="flex flex-wrap items-baseline gap-x-2.5 min-w-0">
+                <DialogTitle className="text-sm font-bold whitespace-nowrap">
+                  Phóng Rập Từ Hình Ảnh 2D (1:1)
                 </DialogTitle>
-                <DialogDescription>
-                  Tải hoặc dán (Ctrl+V) ảnh sơ đồ rập 2D → Tự động tách mảnh vector mượt → Phóng đúng tỷ lệ 1:1 → Nhảy size S–XL &amp; Xuất DXF / PLT / A0
+                <DialogDescription className="hidden xl:inline text-[11px] truncate">
+                  Tải hoặc dán (Ctrl+V) ảnh rập → Tách vector mượt → Phóng 1:1 &amp; Xuất DXF / PLT / A0
                 </DialogDescription>
               </div>
             </div>
 
-            <div className="flex items-center gap-1.5">
+            <div className="flex items-center gap-1.5 shrink-0">
               <input
                 ref={fileInputRef}
                 type="file"
@@ -566,6 +692,7 @@ export function ImageDigitizerModal({
                 variant="outline"
                 size="sm"
                 onClick={() => fileInputRef.current?.click()}
+                className="h-7 px-2.5 text-[11px] whitespace-nowrap"
               >
                 <ImageUp className="size-3.5 text-[#4F46E5]" />
                 Chọn ảnh khác
@@ -579,18 +706,19 @@ export function ImageDigitizerModal({
                   setRefTargetHeightCm(95);
                   loadImageFromUrl("/samples/e312-sample.png", "Mẫu rập 2D E312");
                 }}
-                className="border-indigo-200 bg-indigo-50/70 text-[#4F46E5] hover:bg-indigo-100/70 font-semibold"
+                className="h-7 px-2.5 text-[11px] border-indigo-200 bg-indigo-50/70 text-[#4F46E5] hover:bg-indigo-100/70 font-semibold whitespace-nowrap"
               >
                 <Wand2 className="size-3.5" />
-                Thử ảnh mẫu E312
+                Ảnh mẫu E312
               </Button>
             </div>
           </div>
         </DialogHeader>
 
-        <div className="grid grid-cols-1 lg:grid-cols-12 max-h-[84vh] overflow-hidden">
-          {/* LEFT SIDEBAR: Controls & Extracted Pieces List */}
-          <div className="lg:col-span-4 border-b lg:border-b-0 lg:border-r border-[#E2E8F0] bg-[#F8FAFC] flex flex-col min-h-0 overflow-hidden">
+        <div className="flex flex-1 min-h-0 overflow-hidden">
+          {/* LEFT SIDEBAR: Collapsible Slim Controls & Extracted Pieces List */}
+          {sidebarOpen ? (
+            <div className="w-[295px] xl:w-[315px] shrink-0 border-r border-[#E2E8F0] bg-[#F8FAFC] flex flex-col min-h-0 overflow-hidden">
             {/* Tabs: Setup vs Extracted Pieces */}
             <div className="border-b border-[#E2E8F0] bg-white p-2.5">
               <div className="grid grid-cols-2 gap-1 rounded-lg border border-[#E2E8F0] bg-slate-100 p-0.5">
@@ -1216,12 +1344,44 @@ export function ImageDigitizerModal({
             </div>
           </div>
 
-          {/* RIGHT AREA: Interactive Image + Live Vectorized Contour Overlay */}
-          <div className="lg:col-span-8 flex flex-col bg-slate-100 min-h-0 overflow-hidden">
-            {/* Top Canvas Action Bar */}
-            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#E2E8F0] bg-white px-3.5 py-2">
-              <div className="flex items-center gap-1.5">
-                <div className="flex items-center rounded-lg border border-[#E2E8F0] bg-slate-50 p-0.5">
+          ) : (
+            <div className="flex w-8 shrink-0 flex-col items-center border-r border-[#E2E8F0] bg-slate-50 py-2">
+              <button
+                type="button"
+                onClick={() => setSidebarOpen(true)}
+                className="flex flex-col items-center gap-1.5 rounded px-1 py-2 text-slate-600 hover:bg-indigo-50 hover:text-[#4F46E5] cursor-pointer"
+                title="Mở bảng thông số tách nét & danh sách mảnh"
+              >
+                <PanelLeftOpen className="size-3.5 text-[#4F46E5]" />
+                <span
+                  className="text-[10px] font-bold"
+                  style={{ writingMode: "vertical-rl" }}
+                >
+                  Cài đặt
+                </span>
+              </button>
+            </div>
+          )}
+
+          {/* RIGHT AREA: Maximized Interactive Image + Live Vectorized Contour Overlay */}
+          <div className="flex-1 min-w-0 flex flex-col bg-slate-100 min-h-0 overflow-hidden">
+            {/* Compact Single-Row Top Canvas Action Bar (ZERO 2-line wrapping!) */}
+            <div className="flex flex-wrap items-center justify-between gap-1.5 border-b border-[#E2E8F0] bg-white px-2.5 py-1.5">
+              <div className="flex flex-wrap items-center gap-1">
+                <button
+                  type="button"
+                  onClick={() => setSidebarOpen((v) => !v)}
+                  className="inline-flex h-7 items-center justify-center rounded-md border border-[#E2E8F0] bg-white px-1.5 text-slate-600 hover:bg-slate-50 hover:text-[#4F46E5] cursor-pointer shrink-0"
+                  title={sidebarOpen ? "Thu gọn cột cài đặt để mở rộng tối đa vùng vẽ" : "Mở cột cài đặt bên trái"}
+                >
+                  {sidebarOpen ? (
+                    <PanelLeftClose className="size-3.5" />
+                  ) : (
+                    <PanelLeftOpen className="size-3.5" />
+                  )}
+                </button>
+
+                <div className="inline-flex items-center rounded-lg border border-[#E2E8F0] bg-slate-50 p-0.5 shrink-0">
                   <button
                     type="button"
                     onClick={() => {
@@ -1229,14 +1389,15 @@ export function ImageDigitizerModal({
                       setCanvasMode("crop");
                     }}
                     className={cn(
-                      "inline-flex items-center gap-1 rounded-md px-2 py-1 text-[10.5px] font-semibold transition-all cursor-pointer",
+                      "inline-flex h-6 items-center gap-1 rounded-md px-2 text-[11px] font-semibold whitespace-nowrap transition-all cursor-pointer",
                       canvasMode === "crop"
                         ? "bg-white text-[#4F46E5] shadow-2xs"
                         : "text-slate-600 hover:text-[#0F172A]"
                     )}
+                    title="Kéo khoanh vùng chứa rập 2D trên ảnh"
                   >
-                    <Crop className="size-3" />
-                    Khoanh vùng
+                    <Crop className="size-3 shrink-0" />
+                    Khoanh
                   </button>
                   <button
                     type="button"
@@ -1246,14 +1407,15 @@ export function ImageDigitizerModal({
                       setCalMode("two-point");
                     }}
                     className={cn(
-                      "inline-flex items-center gap-1 rounded-md px-2 py-1 text-[10.5px] font-semibold transition-all cursor-pointer",
+                      "inline-flex h-6 items-center gap-1 rounded-md px-2 text-[11px] font-semibold whitespace-nowrap transition-all cursor-pointer",
                       canvasMode === "calibrate"
                         ? "bg-amber-500 text-white shadow-2xs"
                         : "text-slate-600 hover:text-[#0F172A]"
                     )}
+                    title="Kéo thước 2 điểm chuẩn kích thước 1:1"
                   >
-                    <Ruler className="size-3" />
-                    Thước 1:1
+                    <Ruler className="size-3 shrink-0" />
+                    Thước
                   </button>
                   <button
                     type="button"
@@ -1262,15 +1424,15 @@ export function ImageDigitizerModal({
                       setCanvasMode("knife");
                     }}
                     className={cn(
-                      "inline-flex items-center gap-1 rounded-md px-2 py-1 text-[10.5px] font-semibold transition-all cursor-pointer",
+                      "inline-flex h-6 items-center gap-1 rounded-md px-2 text-[11px] font-semibold whitespace-nowrap transition-all cursor-pointer",
                       canvasMode === "knife"
                         ? "bg-rose-600 text-white shadow-2xs"
                         : "text-slate-600 hover:text-[#0F172A]"
                     )}
                     title="Kéo đường dao rạch tách 2 mảnh rập bị dính nhau"
                   >
-                    <Scissors className="size-3" />
-                    Dao tách
+                    <Scissors className="size-3 shrink-0" />
+                    Dao
                     {(options.knifeCuts?.length ?? 0) > 0 && (
                       <span className="rounded-full bg-white/25 px-1 font-mono text-[9.5px]">
                         {options.knifeCuts?.length}
@@ -1284,14 +1446,14 @@ export function ImageDigitizerModal({
                       setCanvasMode("trace-outer");
                     }}
                     className={cn(
-                      "inline-flex items-center gap-1 rounded-md px-2 py-1 text-[10.5px] font-semibold transition-all cursor-pointer",
+                      "inline-flex h-6 items-center gap-1 rounded-md px-2 text-[11px] font-semibold whitespace-nowrap transition-all cursor-pointer",
                       canvasMode === "trace-outer"
                         ? "bg-[#4F46E5] text-white shadow-2xs"
                         : "text-slate-600 hover:text-[#0F172A]"
                     )}
                     title="Đồ lại đường bao ngoài sạch theo ảnh gốc (Trace Piece)"
                   >
-                    <PenTool className="size-3" />
+                    <PenTool className="size-3 shrink-0" />
                     Đồ viền
                   </button>
                   <button
@@ -1301,24 +1463,72 @@ export function ImageDigitizerModal({
                       setCanvasMode("trace-internal");
                     }}
                     className={cn(
-                      "inline-flex items-center gap-1 rounded-md px-2 py-1 text-[10.5px] font-semibold transition-all cursor-pointer",
+                      "inline-flex h-6 items-center gap-1 rounded-md px-2 text-[11px] font-semibold whitespace-nowrap transition-all cursor-pointer",
                       canvasMode === "trace-internal"
                         ? "bg-violet-600 text-white shadow-2xs"
                         : "text-slate-600 hover:text-[#0F172A]"
                     )}
                     title="Đồ thêm đường nội vi (ly ben, đường cúp, túi) vào mảnh rập"
                   >
-                    <Spline className="size-3" />
-                    Đồ nội vi
+                    <Spline className="size-3 shrink-0" />
+                    Nội vi
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setCanvasMode("pan")}
+                    className={cn(
+                      "inline-flex h-6 items-center gap-1 rounded-md px-2 text-[11px] font-semibold whitespace-nowrap transition-all cursor-pointer",
+                      canvasMode === "pan"
+                        ? "bg-slate-800 text-white shadow-2xs"
+                        : "text-slate-600 hover:text-[#0F172A]"
+                    )}
+                    title="Kéo di chuyển vùng nhìn khi phóng to ảnh (hoặc giữ chuột phải/giữa)"
+                  >
+                    <Hand className="size-3 shrink-0" />
+                    Kéo
                   </button>
                 </div>
+
+                {imageData && (
+                  <div className="inline-flex h-7 items-center rounded-lg border border-[#E2E8F0] bg-white px-0.5 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => handleZoomBy(1 / 1.35)}
+                      disabled={zoom <= 1}
+                      className="rounded p-1 text-slate-600 hover:bg-slate-100 disabled:opacity-35 cursor-pointer"
+                      title="Thu nhỏ ảnh"
+                    >
+                      <ZoomOut className="size-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setZoom(1);
+                        setPan({ x: 0, y: 0 });
+                      }}
+                      className="px-1 font-mono text-[10.5px] font-bold text-[#0F172A] hover:bg-slate-100 rounded cursor-pointer whitespace-nowrap"
+                      title="Đưa về vừa khung (100%)"
+                    >
+                      {Math.round(zoom * 100)}%
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleZoomBy(1.35)}
+                      disabled={zoom >= 6}
+                      className="rounded p-1 text-slate-600 hover:bg-slate-100 disabled:opacity-35 cursor-pointer"
+                      title="Phóng to ảnh để đồ rập chính xác (lên đến 600%)"
+                    >
+                      <ZoomIn className="size-3.5" />
+                    </button>
+                  </div>
+                )}
 
                 {imageData && (
                   <>
                     {(canvasMode === "trace-outer" ||
                       canvasMode === "trace-internal") &&
                       tracePoints.length > 0 && (
-                        <div className="flex items-center gap-1">
+                        <div className="inline-flex items-center gap-1 shrink-0">
                           <Button
                             size="sm"
                             onClick={commitCurrentTrace}
@@ -1327,10 +1537,10 @@ export function ImageDigitizerModal({
                                 ? tracePoints.length < 3
                                 : tracePoints.length < 2
                             }
-                            className="h-7 px-2 text-[10.5px] bg-emerald-600 hover:bg-emerald-700"
+                            className="h-7 px-2 text-[10.5px] bg-emerald-600 hover:bg-emerald-700 whitespace-nowrap"
                           >
                             <Check className="size-3" />
-                            Xong ({tracePoints.length}đ)
+                            Xong ({tracePoints.length})
                           </Button>
                           <Button
                             variant="outline"
@@ -1338,7 +1548,7 @@ export function ImageDigitizerModal({
                             onClick={() =>
                               setTracePoints((pts) => pts.slice(0, -1))
                             }
-                            className="h-7 px-2 text-[10.5px]"
+                            className="h-7 px-1.5 text-[10.5px] whitespace-nowrap"
                           >
                             <Undo2 className="size-3" />
                             Lùi
@@ -1355,7 +1565,7 @@ export function ImageDigitizerModal({
                             knifeCuts: (o.knifeCuts ?? []).slice(0, -1),
                           }))
                         }
-                        className="h-7 px-2 text-[11px] border-rose-200 text-rose-700 hover:bg-rose-50"
+                        className="h-7 px-2 text-[10.5px] border-rose-200 text-rose-700 hover:bg-rose-50 whitespace-nowrap"
                         title="Hoàn tác đường dao gần nhất"
                       >
                         <Undo2 className="size-3" />
@@ -1366,16 +1576,18 @@ export function ImageDigitizerModal({
                       variant="outline"
                       size="sm"
                       onClick={() => setRoi(detectSuggestedPatternRoi(imageData))}
-                      className="h-7 px-2 text-[11px]"
+                      className="h-7 px-2 text-[10.5px] whitespace-nowrap"
+                      title="Tự động khoanh vùng chứa các mảnh rập 2D"
                     >
                       <Wand2 className="size-3 text-[#4F46E5]" />
-                      Tự tìm vùng rập
+                      Tự tìm
                     </Button>
                     <Button
                       variant="outline"
                       size="sm"
                       onClick={() => setRoi({ x: 0.01, y: 0.01, w: 0.98, h: 0.98 })}
-                      className="h-7 px-2 text-[11px]"
+                      className="h-7 px-2 text-[10.5px] whitespace-nowrap"
+                      title="Chọn toàn bộ ảnh"
                     >
                       <Maximize className="size-3" />
                       Toàn ảnh
@@ -1384,13 +1596,13 @@ export function ImageDigitizerModal({
                 )}
               </div>
 
-              <div className="flex items-center gap-2">
+              <div className="flex items-center gap-1.5 shrink-0">
                 {imageData && (
                   <button
                     type="button"
                     onClick={() => setShowSourceImage((v) => !v)}
                     className={cn(
-                      "inline-flex items-center gap-1 rounded-md border px-2 py-1 text-[11px] font-semibold transition-colors cursor-pointer",
+                      "inline-flex h-7 items-center gap-1 rounded-md border px-2 text-[10.5px] font-semibold whitespace-nowrap transition-colors cursor-pointer",
                       showSourceImage
                         ? "border-indigo-200 bg-indigo-50 text-[#4F46E5]"
                         : "border-[#E2E8F0] bg-white text-slate-600"
@@ -1401,17 +1613,17 @@ export function ImageDigitizerModal({
                     ) : (
                       <EyeOff className="size-3" />
                     )}
-                    {showSourceImage ? "Ảnh + Vector" : "Chỉ nét Vector"}
+                    {showSourceImage ? "Ảnh + Vector" : "Chỉ Vector"}
                   </button>
                 )}
-                <span className="rounded bg-emerald-50 border border-emerald-200 px-2 py-0.5 font-mono text-[10.5px] font-bold text-emerald-700">
-                  Đã tách: {activePieceCount} mảnh
+                <span className="inline-flex h-7 items-center rounded-md bg-emerald-50 border border-emerald-200 px-2 font-mono text-[10.5px] font-bold text-emerald-700 whitespace-nowrap">
+                  {activePieceCount} mảnh
                 </span>
               </div>
             </div>
 
-            {/* Main Viewport: Upload Dropzone OR Interactive SVG Digitizer Canvas */}
-            <div className="relative flex-1 min-h-[420px] p-4 flex items-center justify-center overflow-hidden">
+            {/* Main Viewport: Upload Dropzone OR Maximized Interactive SVG Digitizer Canvas */}
+            <div className="relative flex-1 min-h-0 p-1.5 flex items-center justify-center overflow-hidden">
               {!imageUrl ? (
                 <div
                   onDragOver={(e) => e.preventDefault()}
@@ -1464,27 +1676,36 @@ export function ImageDigitizerModal({
                   </div>
                 </div>
               ) : (
-                <div className="relative h-full w-full rounded-xl border border-slate-300 bg-white shadow-sm overflow-hidden flex items-center justify-center">
-                  <svg
-                    ref={svgRef}
-                    viewBox={`0 0 ${imgSize.w} ${imgSize.h}`}
-                    preserveAspectRatio="xMidYMid meet"
-                    onPointerDown={handleSvgPointerDown}
-                    onPointerMove={handleSvgPointerMove}
-                    onPointerUp={handleSvgPointerUp}
-                    onDoubleClick={() => {
-                      if (
-                        canvasMode === "trace-outer" ||
-                        canvasMode === "trace-internal"
-                      ) {
-                        commitCurrentTrace();
-                      }
-                    }}
-                    className={cn(
-                      "h-full w-full select-none touch-none",
-                      canvasMode === "calibrate" ? "cursor-cell" : "cursor-crosshair"
-                    )}
-                  >
+                <div className="flex h-full w-full flex-col rounded-xl border border-slate-300 bg-white shadow-sm overflow-hidden">
+                  <div className="relative flex-1 min-h-0 w-full overflow-hidden bg-slate-100/80 flex items-center justify-center">
+                    <svg
+                      ref={svgRef}
+                      viewBox={`${viewBoxRect.x} ${viewBoxRect.y} ${viewBoxRect.w} ${viewBoxRect.h}`}
+                      preserveAspectRatio="xMidYMid meet"
+                      onWheel={handleSvgWheel}
+                      onContextMenu={(e) => e.preventDefault()}
+                      onPointerDown={handleSvgPointerDown}
+                      onPointerMove={handleSvgPointerMove}
+                      onPointerUp={handleSvgPointerUp}
+                      onDoubleClick={() => {
+                        if (
+                          canvasMode === "trace-outer" ||
+                          canvasMode === "trace-internal"
+                        ) {
+                          commitCurrentTrace();
+                        }
+                      }}
+                      className={cn(
+                        "h-full w-full select-none touch-none",
+                        panDragState
+                          ? "cursor-grabbing"
+                          : canvasMode === "pan"
+                            ? "cursor-grab"
+                            : canvasMode === "calibrate"
+                              ? "cursor-cell"
+                              : "cursor-crosshair"
+                      )}
+                    >
                     {/* Source 2D Pattern Image (live enhanced preview when Làm nét is ON) */}
                     {showSourceImage && displayImageUrl && (
                       <image
@@ -1694,7 +1915,7 @@ export function ImageDigitizerModal({
                             key={`tp-${ti}`}
                             cx={tp.x}
                             cy={tp.y}
-                            r={ti === 0 && canvasMode === "trace-outer" ? 5.5 : 3.8}
+                            r={(ti === 0 && canvasMode === "trace-outer" ? 5.5 : 3.8) / Math.sqrt(zoom)}
                             fill={
                               ti === 0 && canvasMode === "trace-outer"
                                 ? "#10B981"
@@ -1703,7 +1924,7 @@ export function ImageDigitizerModal({
                                   : "#7C3AED"
                             }
                             stroke="#FFFFFF"
-                            strokeWidth={1.5}
+                            strokeWidth={1.5 / Math.sqrt(zoom)}
                           />
                         ))}
                       </g>
@@ -1741,27 +1962,32 @@ export function ImageDigitizerModal({
                       </g>
                     )}
                   </svg>
+                  </div>
 
-                  {/* Bottom Floating Hint Bar */}
-                  <div className="pointer-events-none absolute bottom-2.5 left-3 right-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200/90 bg-white/92 px-3 py-1.5 text-[10.5px] text-slate-600 shadow-xs backdrop-blur-xs">
+                  {/* Dedicated Non-Overlapping Bottom Status & Hint Bar (NEVER covers bottom hem of image!) */}
+                  <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-slate-200 bg-white px-3 py-1.5 text-[10.5px] text-slate-600">
                     <span className="inline-flex items-center gap-1.5 font-medium">
                       {canvasMode === "knife" ? (
                         <Scissors className="size-3.5 text-rose-600" />
+                      ) : canvasMode === "pan" ? (
+                        <Hand className="size-3.5 text-slate-700" />
                       ) : (
                         <FlipHorizontal2 className="size-3.5 text-[#4F46E5]" />
                       )}
                       {canvasMode === "crop"
-                        ? "Kéo chuột trái trên ảnh để khoanh vùng chứa các mảnh rập 2D"
+                        ? "Kéo chuột trái khoanh vùng rập • Cuộn chuột để phóng to/thu nhỏ, chuột phải để kéo ảnh"
                         : canvasMode === "knife"
-                          ? "Kéo chuột trái rạch 1 đường dao ngang khe hở để tách riêng 2 mảnh rập bị dính nhau"
-                          : canvasMode === "trace-outer"
-                            ? "Click từng điểm đồ viền ngoài mảnh rập • Click lại điểm đầu (xanh) hoặc nhấp đúp để hoàn tất mảnh"
-                            : canvasMode === "trace-internal"
-                              ? "Click từng điểm đồ đường nội vi (ly ben / cúp ngực / túi) • Nhấp đúp hoặc bấm Xong để lưu vào mảnh"
-                              : "Kéo chuột trái nối 2 điểm chuẩn kích thước thực tế trên ảnh"}
+                          ? "Kéo chuột trái rạch 1 đường dao tách mảnh (không bị che mép dưới) • Cuộn chuột để phóng to"
+                          : canvasMode === "pan"
+                            ? "Giữ chuột trái kéo di chuyển ảnh • Cuộn chuột để phóng to (100%–600%)"
+                            : canvasMode === "trace-outer"
+                              ? "Cuộn chuột phóng to, giữ chuột phải để di chuyển ảnh • Click đồ viền ngoài, click điểm xanh hoặc nhấp đúp để đóng"
+                              : canvasMode === "trace-internal"
+                                ? "Cuộn chuột phóng to, giữ chuột phải để di chuyển ảnh • Click đồ đường nội vi, nhấp đúp hoặc bấm Xong"
+                                : "Kéo chuột trái nối 2 điểm chuẩn kích thước thực tế trên ảnh"}
                     </span>
                     <span className="font-mono text-[10px] text-slate-500">
-                      {sourceLabel} • {imgSize.w}×{imgSize.h}px
+                      Zoom {Math.round(zoom * 100)}% • {sourceLabel} • {imgSize.w}×{imgSize.h}px
                     </span>
                   </div>
                 </div>

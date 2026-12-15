@@ -23,6 +23,7 @@ import {
 } from "lucide-react";
 import { useAuth } from "@/components/auth/AuthProvider";
 import { UserNavMenu } from "@/components/auth/UserNavMenu";
+import { saveAuditSession } from "@/lib/cad/auditSession";
 import { saveMarkerSession } from "@/lib/cad/markerSession";
 import { buildCustomSizeGrading } from "@/lib/cad/sizeSystems";
 import type {
@@ -282,6 +283,23 @@ export function CadStudio({
     }
   };
 
+  const handleOpenAuditPage = () => {
+    saveAuditSession({
+      templateId: template.id,
+      templateName: digitizedPattern
+        ? `${digitizedPattern.styleName} (${digitizedPattern.styleCode})`
+        : `${template.name} (${template.englishName})`,
+      styleCode: digitizedPattern ? digitizedPattern.styleCode : template.id,
+      params,
+      baseSize,
+      sizeList,
+      gradingOverrides,
+      userEnv,
+      grading,
+    });
+    router.push(`/audit?template=${encodeURIComponent(template.id)}`);
+  };
+
   const handleOpenMarkerPage = () => {
     saveMarkerSession({
       templateId: template.id,
@@ -307,7 +325,29 @@ export function CadStudio({
   );
 
   const handleParamChange = (key: string, value: ParamValue) => {
-    setParams((prev) => ({ ...prev, [key]: value }));
+    setParams((prev) => {
+      if (templateId === "baggy-jean" && typeof value === "number") {
+        if (key === "inseam") {
+          const prevInseam = Number(prev.inseam ?? 81.3);
+          const prevOutseam = Number(prev.outseam ?? prevInseam + 24.1);
+          const delta = value - prevInseam;
+          const nextOutseam = Math.min(
+            128,
+            Math.max(value + 14, Math.round((prevOutseam + delta) * 10) / 10)
+          );
+          return { ...prev, inseam: value, outseam: nextOutseam };
+        }
+        if (key === "outseam") {
+          const prevInseam = Number(prev.inseam ?? 81.3);
+          const nextInseam =
+            value < prevInseam + 14
+              ? Math.max(58, Math.round((value - 14) * 10) / 10)
+              : prevInseam;
+          return { ...prev, outseam: value, inseam: nextInseam };
+        }
+      }
+      return { ...prev, [key]: value };
+    });
   };
 
   const handleBulkParams = (patch: Partial<ParamValues>) => {
@@ -560,15 +600,15 @@ export function CadStudio({
             size="sm"
             onClick={() => {
               if (!isPro) {
-                openUpgradeModal("Kiểm rập QC theo thông số khách hàng");
+                openUpgradeModal("Kiểm rập QC toàn màn hình (/audit)");
                 return;
               }
-              setSpecAuditModalOpen(true);
+              handleOpenAuditPage();
             }}
             className="h-8 gap-1 px-2 border-amber-300 bg-amber-50/80 text-amber-900 hover:bg-amber-100/80 text-xs font-semibold whitespace-nowrap"
             title={
               isPro
-                ? "Kiểm tra khớp thông số giữa rập & tài liệu kỹ thuật khách hàng"
+                ? "Mở trang Kiểm rập QC toàn màn hình (/audit) — Hỗ trợ Excel .xlsx/.xls & 20+ size"
                 : "Tính năng Gói Pro — Bấm để xem quyền lợi & liên hệ nâng cấp"
             }
           >

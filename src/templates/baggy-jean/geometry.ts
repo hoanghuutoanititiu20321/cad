@@ -153,11 +153,12 @@ function buildFrontPanel(
   const hemSa = roundMm(p.hemAllowance * 10 * 2); // Clean finished double-turn hem (5/8" x 2 = 31.75 mm)
   const autoSmooth = options?.autoSmooth ?? true;
 
-  // Lock Outseam Side-Waist elevation to anatomical baseline so adjusting Front Rise ONLY moves the Front Crotch/Fly line
+  // Outseam Side-Waist elevation is driven directly by `outseam` & `inseam` so adjusting Front Rise ONLY moves Front Crotch/Fly
   // and NEVER shifts the Outseam (Sườn ngoài cố định 0.00 mm khi chỉnh Hạ đáy trước)!
   const BASE_FRONT_RISE_CM = 24.1;
+  const sideAboveCrotchCm = Math.max(14.0, p.outseam - p.inseam);
   const fixedSideRiseMm = roundMm(
-    Math.max(130, (BASE_FRONT_RISE_CM - p.waistbandHeight) * 10)
+    Math.max(130, (sideAboveCrotchCm - p.waistbandHeight) * 10)
   );
   const frontRiseDeltaMm = (p.frontRise - BASE_FRONT_RISE_CM) * 10;
   const inseamMm = roundMm(p.inseam * 10);
@@ -437,6 +438,14 @@ function buildFrontPanel(
     },
     dimensions: [
       {
+        id: "dim-frt-outseam",
+        from: pWaistSS,
+        to: pHemSS,
+        label: `Outseam = ${roundCm(p.outseam, 1)} cm`,
+        kind: "linear",
+        offsetMm: -34,
+      },
+      {
         id: "dim-frt-inseam",
         from: pThighIn,
         to: pHemIn,
@@ -497,11 +506,11 @@ function buildBackPanel(
   const hemSa = roundMm(p.hemAllowance * 10 * 2);
   const autoSmooth = options?.autoSmooth ?? true;
 
-  // Lock Back Outseam Side-Waist elevation to baseline so adjusting Back Rise ONLY moves Center-Back / Seat Crotch
-  // and NEVER shifts the Back Outseam (Sườn ngoài cố định 0.00 mm khi chỉnh Hạ đáy sau)!
+  // Back Outseam Side-Waist elevation tracks `outseam` (matching Front Outseam delta) and stays LOCKED when adjusting Back Rise!
   const BASE_BACK_RISE_CM = 38.7;
+  const outseamRiseDeltaMm = roundMm((p.outseam - p.inseam - 24.1) * 10);
   const fixedBackRiseMm = roundMm(
-    Math.max(185, (BASE_BACK_RISE_CM - p.waistbandHeight) * 10)
+    Math.max(185, (BASE_BACK_RISE_CM - p.waistbandHeight) * 10 + outseamRiseDeltaMm)
   );
   const backRiseDeltaMm = (p.backRise - BASE_BACK_RISE_CM) * 10;
   const yokeCBMm = p.includeBackYoke ? roundMm(p.backYokeCenter * 10) : 0;
@@ -1586,10 +1595,7 @@ export function generateBaggyJeanGeometry(
   }
 
   const bbox = mergeBoundingBoxes(pieces.map((pc) => pc.bbox));
-  const outseamCm = roundCm(
-    p.inseam + p.frontRise - 1.0, // Front outseam approximation incl. WB
-    1
-  );
+  const outseamCm = roundCm(p.outseam, 1);
   const totalRiseCurveCm = roundCm(p.frontRise + p.backRise, 1);
 
   const formulas: FormulaItem[] = [
@@ -1635,10 +1641,10 @@ export function generateBaggyJeanGeometry(
     },
     {
       id: "outseam-len",
-      symbol: "Dài sườn",
-      label: "Tổng dài sườn ngoài dự kiến (Outseam incl. WB)",
-      expression: "inseam + frontRise - 1.0",
-      substitution: `${p.inseam} + ${p.frontRise} - 1.0`,
+      symbol: "Dài sườn ngoài",
+      label: "Tổng dài sườn ngoài thành phẩm gồm cạp (Outseam incl. WB)",
+      expression: "Outseam (nhập trực tiếp) • Cao sườn = Outseam − Inseam",
+      substitution: `${p.outseam} cm (Sườn trên đáy ${roundCm(p.outseam - p.inseam, 1)} cm + Inseam ${p.inseam} cm)`,
       valueCm: outseamCm,
       valueMm: roundMm(outseamCm * 10),
     },

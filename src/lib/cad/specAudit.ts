@@ -1,25 +1,58 @@
 /**
- * Pattern vs Tech Pack Spec QC Audit Engine ("Kiểm tra khớp Rập vs Bảng Thông Số")
+ * Pattern vs Tech Pack Spec QC Audit Engine ("Kiểm Rập Chuyên Nghiệp — Pattern vs Spec QC")
  *
- * Supports:
- * 1. Direct measurement extraction from the active Studio pattern (all 5 templates OR digitized 2D image pattern)
- * 2. Direct client-side AAMA / ASTM / Gerber .DXF upload & per-size bounding/POM measurement extraction
- * 3. Excel (.xlsx via JSZip) / CSV / Direct Paste Tech Pack spec table parsing
- * 4. Instant per-size Δ mismatch detection (`KHỚP` vs `CHÊNH ±X.X cm`) against tolerance (±0.5 cm)
- * 5. Conditional Customer Adjustment Rule ("Nếu rập khớp tài liệu -> cộng thêm dài tay +1.5, vai +1.0, dài áo +2.0, ngực +2.0")!
+ * Industrial-grade capabilities:
+ * 1. Real Excel (.xlsx / .xls / .xlsm) + CSV + Direct Paste parser via SheetJS (`xlsx`),
+ *    supporting multi-sheet selection, 2-row merged size headers (e.g. 2..16 + S..6XL = 17+ sizes),
+ *    extended Gerber size ranges (2C..14Y..XS..8XL = 20+ sizes), US fractional inches (27 1/2, 11 3/4, 3 5/8),
+ *    and automatic Tolerance (`Tol +/-`) + unit (`cm` vs `in`) detection!
+ * 2. Full-geometry Multi-Size DXF parser extracting actual Sew & Cut polygons per piece per size
+ *    for visual 2D display & interactive click-to-measure across ALL sizes.
+ * 3. Multi-Piece Sum + Fold Multiplier (`×1`, `×2 Gấp đôi`, `×4`) interactive measurement engine:
+ *    Measure 1, 2, 3+ segments across different pieces once on Base Size -> auto-evaluates ALL 20+ sizes!
+ * 4. Conditional Customer Adjustment Rule & UTF-8 BOM CSV QC Report Export.
  */
 
-import JSZip from "jszip";
-import { roundCm } from "./math";
-import type { NestedGradingResult, SizeCode } from "./types";
+import * as XLSX from "xlsx";
+import { computeBoundingBoxFromPoints, roundCm, roundMm, samplePathPoints } from "./math";
+import type { BoundingBox, NestedGradingResult, Point2D, SizeCode } from "./types";
+
+export type AuditUnit = "cm" | "in";
+
+export interface MeasurementSegmentRef {
+  id: string;
+  pieceKey: string;
+  pieceLabel: string;
+  lineType: "sew" | "cut";
+  mode: "straight" | "curve";
+  /** Normalized perimeter parameter [0..1) on source polygon (fallback when vertex counts differ across sizes) */
+  tA: number;
+  tB: number;
+  /** Exact vertex indices on base polygon (locked 1-to-1 when graded DXF shares vertex topology!) */
+  vIdxA: number;
+  vIdxB: number;
+  /** Exact coordinates on base size (mm) for visual overlay */
+  basePtA: Point2D;
+  basePtB: Point2D;
+  /** Whether curve arc goes forward (vIdxA -> vIdxB) or reverse around closed ring */
+  curveDir: 1 | -1;
+}
+
+export interface RowMeasurementRule {
+  multiplier: 1 | 2 | 4;
+  segments: MeasurementSegmentRef[];
+}
 
 export interface SpecAuditRow {
   id: string;
   pomKey: string;
+  refCode?: string;
   pomName: string;
   toleranceCm: number;
-  /** Optional customer adjustment added on top of Spec (e.g. +1.5 cm sleeve, +1.0 cm shoulder, +2.0 cm body/chest) */
+  /** Optional customer adjustment added on top of Spec (in cm) */
   extraAddCm: number;
+  /** Multi-piece & fold-aware measurement rule (overrides auto bounding box when present!) */
+  measurementRule?: RowMeasurementRule;
   specBySize: Record<SizeCode, number | null>;
   patternBySize: Record<SizeCode, number | null>;
 }
@@ -31,6 +64,34 @@ export interface AuditCellResult {
   status: "match" | "over" | "under" | "missing";
   targetWithAddCm: number | null;
   deltaToNewTargetCm: number | null;
+}
+
+export interface AuditPieceGeometry {
+  pieceKey: string;
+  code: string;
+  name: string;
+  size: SizeCode;
+  /** Closed contour in mm (Y-down SVG coordinates) */
+  cutPolyMm: Point2D[];
+  sewPolyMm: Point2D[];
+  internalPolysMm: Point2D[][];
+  bboxMm: BoundingBox;
+  widthCm: number;
+  heightCm: number;
+  perimeterCm: number;
+}
+
+export interface AuditPatternDataset {
+  sourceName: string;
+  sourceType: "studio" | "dxf";
+  templateId?: string;
+  detectedUnit: "mm" | "cm" | "in";
+  baseSize: SizeCode;
+  sizes: SizeCode[];
+  /** piecesBySize[size] = ordered list of pieces for that size */
+  piecesBySize: Record<SizeCode, AuditPieceGeometry[]>;
+  /** Combined bbox across base size pieces (mm) */
+  baseBboxMm: BoundingBox;
 }
 
 export interface ParsedDxfPieceSummary {
@@ -47,8 +108,104 @@ export interface ParsedDxfResult {
   detectedUnit: "mm" | "cm" | "in";
   sizes: SizeCode[];
   pieces: ParsedDxfPieceSummary[];
-  /** Synthesized POM measurements by pomKey -> size -> cm */
   pomBySize: Record<string, Record<SizeCode, number>>;
+  dataset: AuditPatternDataset;
+}
+
+export interface ImportedSpecRow {
+  refCode?: string;
+  pomName: string;
+  toleranceCm: number | null;
+  valuesCm: Record<SizeCode, number | null>;
+}
+
+export interface ParsedSpecSheet {
+  sheetName: string;
+  detectedUnit: AuditUnit;
+  sizes: SizeCode[];
+  rows: ImportedSpecRow[];
+}
+
+export interface ParsedSpecWorkbook {
+  filename: string;
+  sheets: ParsedSpecSheet[];
+  defaultSheetIndex: number;
+}
+
+/**
+ * Parse numeric values including US fractional inches like "27 1/2", "11 3/4", "3 5/8", "1/2", "3 5/8 X 2 1/2"
+ */
+export function parseGarmentNumber(raw: unknown): number | null {
+  if (typeof raw === "number" && Number.isFinite(raw)) {
+    return raw;
+  }
+  if (raw === null || raw === undefined) return null;
+  let str = String(raw).trim();
+  if (!str) return null;
+
+  // Reject clearly non-numeric prose cells (e.g. "Centred between 1st button and placket")
+  if (/[a-z]{4,}/i.test(str) && !/^\d/.test(str)) return null;
+
+  // Handle compound dimensions like "3 5/8 X 2 1/2" -> extract first primary measurement
+  const xSplit = str.split(/\s*[x×]\s*/i);
+  if (xSplit.length > 1 && /^\d/.test(xSplit[0])) {
+    str = xSplit[0].trim();
+  }
+
+  // Strip unit suffix like cm, in, "
+  str = str.replace(/\s*(cm|mm|in|inch|inches|")\s*$/i, "").trim();
+
+  // Mixed fraction: "27 1/2" or "27-1/2" or "-1 1/4"
+  const mixed = str.match(/^([+-]?\d+)\s*[-\s]\s*(\d+)\s*\/\s*(\d+)$/);
+  if (mixed) {
+    const whole = parseInt(mixed[1], 10);
+    const num = parseInt(mixed[2], 10);
+    const den = parseInt(mixed[3], 10);
+    if (den !== 0) {
+      const sign = whole < 0 ? -1 : 1;
+      return sign * (Math.abs(whole) + num / den);
+    }
+  }
+
+  // Pure fraction: "3/4", "5/8", "1/2"
+  const frac = str.match(/^([+-]?\d+)\s*\/\s*(\d+)$/);
+  if (frac) {
+    const num = parseInt(frac[1], 10);
+    const den = parseInt(frac[2], 10);
+    if (den !== 0) return num / den;
+  }
+
+  // Decimal (handles comma decimal separator e.g. "27,5")
+  const normalized = str.replace(",", ".");
+  if (/^[+-]?\d+(\.\d+)?$/.test(normalized)) {
+    const n = parseFloat(normalized);
+    return Number.isFinite(n) ? n : null;
+  }
+
+  return null;
+}
+
+export function formatCmOrInch(cm: number | null, unit: AuditUnit): string {
+  if (cm === null || !Number.isFinite(cm)) return "—";
+  if (unit === "cm") {
+    return cm.toFixed(1).replace(/\.0$/, ".0");
+  }
+  // Convert to inches and format nicely to nearest 1/8" when close, else 2 decimals
+  const inches = cm / 2.54;
+  const sign = inches < 0 ? "-" : "";
+  const absIn = Math.abs(inches);
+  const eighths = Math.round(absIn * 8);
+  const diffFromEighth = Math.abs(absIn - eighths / 8);
+  if (diffFromEighth < 0.025) {
+    const whole = Math.floor(eighths / 8);
+    const rem = eighths % 8;
+    if (rem === 0) return `${sign}${whole}"`;
+    const gcd = (a: number, b: number): number => (b === 0 ? a : gcd(b, a % b));
+    const g = gcd(rem, 8);
+    const fracStr = `${rem / g}/${8 / g}`;
+    return whole > 0 ? `${sign}${whole} ${fracStr}"` : `${sign}${fracStr}"`;
+  }
+  return `${sign}${absIn.toFixed(2)}"`;
 }
 
 export function computeAuditCell(
@@ -69,8 +226,9 @@ export function computeAuditCell(
   }
   const diffCm = roundCm(patternCm - specCm, 2);
   const absDiff = Math.abs(diffCm);
+  const tol = Math.max(0, toleranceCm);
   const status: AuditCellResult["status"] =
-    absDiff <= toleranceCm ? "match" : diffCm > 0 ? "over" : "under";
+    absDiff <= tol + 0.001 ? "match" : diffCm > 0 ? "over" : "under";
   const targetWithAddCm = roundCm(specCm + extraAddCm, 2);
   const deltaToNewTargetCm = roundCm(targetWithAddCm - patternCm, 2);
 
@@ -84,8 +242,272 @@ export function computeAuditCell(
   };
 }
 
+function polygonPerimeterMm(poly: Point2D[]): number {
+  if (poly.length < 2) return 0;
+  let total = 0;
+  for (let i = 0; i < poly.length; i++) {
+    const a = poly[i];
+    const b = poly[(i + 1) % poly.length];
+    total += Math.hypot(b.x - a.x, b.y - a.y);
+  }
+  return total;
+}
+
 /**
- * Extract full POM measurement rows directly from an active Studio `NestedGradingResult`
+ * Sample a point at normalized perimeter parameter `t` in [0..1) on a closed polygon
+ */
+export function samplePointOnClosedPoly(poly: Point2D[], tNorm: number): Point2D {
+  if (poly.length === 0) return { x: 0, y: 0 };
+  if (poly.length === 1) return poly[0];
+  const total = polygonPerimeterMm(poly);
+  if (total < 1e-6) return poly[0];
+  const target = (((tNorm % 1) + 1) % 1) * total;
+  let acc = 0;
+  for (let i = 0; i < poly.length; i++) {
+    const a = poly[i];
+    const b = poly[(i + 1) % poly.length];
+    const len = Math.hypot(b.x - a.x, b.y - a.y);
+    if (acc + len >= target && len > 1e-6) {
+      const f = (target - acc) / len;
+      return { x: a.x + (b.x - a.x) * f, y: a.y + (b.y - a.y) * f };
+    }
+    acc += len;
+  }
+  return poly[0];
+}
+
+/**
+ * Project a clicked point onto the nearest vertex or edge of a closed polygon, returning both
+ * exact vertex index and normalized perimeter parameter `t` in [0..1).
+ */
+export function snapClickToClosedPoly(
+  poly: Point2D[],
+  clickPt: Point2D
+): { snappedPt: Point2D; vertexIdx: number; tNorm: number; distMm: number } {
+  const n = poly.length;
+  if (n === 0) {
+    return { snappedPt: clickPt, vertexIdx: 0, tNorm: 0, distMm: Infinity };
+  }
+
+  // First check exact vertex snap (within 10 mm feels great on CAD screens!)
+  let bestVertIdx = 0;
+  let bestVertDist = Infinity;
+  const cumLen: number[] = [0];
+  for (let i = 0; i < n; i++) {
+    const d = Math.hypot(poly[i].x - clickPt.x, poly[i].y - clickPt.y);
+    if (d < bestVertDist) {
+      bestVertDist = d;
+      bestVertIdx = i;
+    }
+    const nxt = poly[(i + 1) % n];
+    cumLen.push(cumLen[i] + Math.hypot(nxt.x - poly[i].x, nxt.y - poly[i].y));
+  }
+  const totalPerim = Math.max(1e-6, cumLen[n]);
+
+  // Also check nearest point along any edge
+  let bestEdgePt = poly[bestVertIdx];
+  let bestEdgeDist = bestVertDist;
+  let bestEdgeDistAlong = cumLen[bestVertIdx];
+  let bestEdgeVIdx = bestVertIdx;
+
+  for (let i = 0; i < n; i++) {
+    const a = poly[i];
+    const b = poly[(i + 1) % n];
+    const dx = b.x - a.x;
+    const dy = b.y - a.y;
+    const lenSq = dx * dx + dy * dy;
+    const f =
+      lenSq < 1e-9
+        ? 0
+        : Math.max(0, Math.min(1, ((clickPt.x - a.x) * dx + (clickPt.y - a.y) * dy) / lenSq));
+    const px = a.x + f * dx;
+    const py = a.y + f * dy;
+    const dist = Math.hypot(clickPt.x - px, clickPt.y - py);
+    if (dist < bestEdgeDist) {
+      bestEdgeDist = dist;
+      bestEdgePt = { x: roundMm(px), y: roundMm(py) };
+      bestEdgeDistAlong = cumLen[i] + f * Math.sqrt(lenSq);
+      bestEdgeVIdx = f < 0.5 ? i : (i + 1) % n;
+    }
+  }
+
+  // Prefer crisp corner vertex snap when click is within 8mm of vertex
+  if (bestVertDist <= 8) {
+    return {
+      snappedPt: poly[bestVertIdx],
+      vertexIdx: bestVertIdx,
+      tNorm: cumLen[bestVertIdx] / totalPerim,
+      distMm: bestVertDist,
+    };
+  }
+
+  return {
+    snappedPt: bestEdgePt,
+    vertexIdx: bestEdgeVIdx,
+    tNorm: bestEdgeDistAlong / totalPerim,
+    distMm: bestEdgeDist,
+  };
+}
+
+/**
+ * Measure a single segment (straight or curve along sew/cut line) on a specific piece polygon (returns cm)
+ */
+export function measureSegmentOnPieceCm(
+  piece: AuditPieceGeometry,
+  seg: MeasurementSegmentRef,
+  baseVertexCount?: number
+): { valueCm: number; ptA: Point2D; ptB: Point2D } {
+  const poly =
+    seg.lineType === "sew" && piece.sewPolyMm.length >= 3
+      ? piece.sewPolyMm
+      : piece.cutPolyMm;
+  const n = poly.length;
+  if (n < 2) {
+    return { valueCm: 0, ptA: seg.basePtA, ptB: seg.basePtB };
+  }
+
+  const sameTopology =
+    baseVertexCount !== undefined &&
+    baseVertexCount === n &&
+    seg.vIdxA >= 0 &&
+    seg.vIdxA < n &&
+    seg.vIdxB >= 0 &&
+    seg.vIdxB < n;
+
+  // Compute points A and B
+  const ptA = sameTopology
+    ? poly[seg.vIdxA]
+    : samplePointOnClosedPoly(poly, seg.tA);
+  const ptB = sameTopology
+    ? poly[seg.vIdxB]
+    : samplePointOnClosedPoly(poly, seg.tB);
+
+  if (seg.mode === "straight") {
+    const distMm = Math.hypot(ptB.x - ptA.x, ptB.y - ptA.y);
+    return { valueCm: roundCm(distMm / 10, 2), ptA, ptB };
+  }
+
+  // Curve length along contour
+  const totalPerim = polygonPerimeterMm(poly);
+  if (sameTopology) {
+    let fwdLen = 0;
+    let cur = seg.vIdxA;
+    for (let step = 0; step < n; step++) {
+      if (cur === seg.vIdxB) break;
+      const nxt = (cur + 1) % n;
+      fwdLen += Math.hypot(poly[nxt].x - poly[cur].x, poly[nxt].y - poly[cur].y);
+      cur = nxt;
+    }
+    const revLen = Math.max(0, totalPerim - fwdLen);
+    const arcMm = seg.curveDir === 1 ? fwdLen : revLen;
+    return { valueCm: roundCm(arcMm / 10, 2), ptA, ptB };
+  }
+
+  const fwdFrac = (((seg.tB - seg.tA) % 1) + 1) % 1;
+  const frac = seg.curveDir === 1 ? fwdFrac : 1 - fwdFrac;
+  return { valueCm: roundCm((frac * totalPerim) / 10, 2), ptA, ptB };
+}
+
+/**
+ * Evaluate a RowMeasurementRule (1..N segments across multiple pieces × fold multiplier)
+ * automatically across EVERY size in the loaded dataset!
+ */
+export function evaluateMeasurementRuleAcrossSizes(
+  dataset: AuditPatternDataset,
+  rule: RowMeasurementRule
+): Record<SizeCode, number | null> {
+  const result: Record<SizeCode, number | null> = {};
+  if (rule.segments.length === 0) return result;
+
+  const basePieces = dataset.piecesBySize[dataset.baseSize] ?? [];
+  const baseCounts = new Map<string, { sew: number; cut: number }>();
+  for (const bp of basePieces) {
+    baseCounts.set(bp.pieceKey, {
+      sew: bp.sewPolyMm.length,
+      cut: bp.cutPolyMm.length,
+    });
+  }
+
+  for (const sz of dataset.sizes) {
+    const pieces = dataset.piecesBySize[sz] ?? [];
+    if (pieces.length === 0) {
+      result[sz] = null;
+      continue;
+    }
+    let sumCm = 0;
+    let allFound = true;
+    for (const seg of rule.segments) {
+      const piece = pieces.find((p) => p.pieceKey === seg.pieceKey);
+      if (!piece) {
+        allFound = false;
+        break;
+      }
+      const counts = baseCounts.get(seg.pieceKey);
+      const baseCount =
+        seg.lineType === "sew" ? counts?.sew : counts?.cut;
+      const { valueCm } = measureSegmentOnPieceCm(piece, seg, baseCount);
+      sumCm += valueCm;
+    }
+    result[sz] = allFound ? roundCm(sumCm * rule.multiplier, 2) : null;
+  }
+
+  return result;
+}
+
+/**
+ * Convert an active Studio `NestedGradingResult` into a full-geometry `AuditPatternDataset`
+ */
+export function buildAuditDatasetFromStudioGrading(
+  grading: NestedGradingResult,
+  sourceName: string,
+  templateId?: string
+): AuditPatternDataset {
+  const piecesBySize: Record<SizeCode, AuditPieceGeometry[]> = {};
+
+  for (const entry of grading.entries) {
+    const list: AuditPieceGeometry[] = entry.geometry.pieces.map((pc) => {
+      const cutPoly =
+        pc.cutPaths[0] ? samplePathPoints(pc.cutPaths[0], 18) : [];
+      const sewPoly =
+        pc.sewPaths[0] ? samplePathPoints(pc.sewPaths[0], 18) : cutPoly;
+      const internalPolys = pc.internalPaths
+        .map((ip) => samplePathPoints(ip, 10))
+        .filter((pts) => pts.length >= 2);
+
+      return {
+        pieceKey: pc.id,
+        code: pc.code,
+        name: pc.name,
+        size: entry.size,
+        cutPolyMm: cutPoly,
+        sewPolyMm: sewPoly.length >= 3 ? sewPoly : cutPoly,
+        internalPolysMm: internalPolys,
+        bboxMm: pc.bbox,
+        widthCm: roundCm(pc.metrics.widthMm / 10, 2),
+        heightCm: roundCm(pc.metrics.heightMm / 10, 2),
+        perimeterCm: roundCm(pc.metrics.sewPerimeterMm / 10, 2),
+      };
+    });
+    piecesBySize[entry.size] = list;
+  }
+
+  const baseEntry =
+    grading.entries.find((e) => e.size === grading.baseSize) ?? grading.entries[0];
+
+  return {
+    sourceName,
+    sourceType: "studio",
+    templateId,
+    detectedUnit: "mm",
+    baseSize: grading.baseSize,
+    sizes: grading.sizes,
+    piecesBySize,
+    baseBboxMm: baseEntry?.geometry.bbox ?? grading.combinedBbox,
+  };
+}
+
+/**
+ * Extract default POM measurement rows directly from an active Studio `NestedGradingResult`
  */
 export function buildAuditRowsFromStudioGrading(
   grading: NestedGradingResult,
@@ -104,18 +526,19 @@ export function buildAuditRowsFromStudioGrading(
 
   const fields: FieldSpec[] = isJean
     ? [
-        { pomKey: "waist", pomName: "Vòng eo / Lưng (Waist)", defaultAddCm: 0, read: (e) => e.measurements.waistCm },
+        { pomKey: "waist", pomName: "Vòng eo / Lưng (Waist @Top)", defaultAddCm: 0, read: (e) => e.measurements.waistCm },
         { pomKey: "hip", pomName: "Vòng mông (Hip)", defaultAddCm: 0, read: (e) => e.measurements.hipCm ?? null },
         { pomKey: "thigh", pomName: "Vòng đùi (Thigh)", defaultAddCm: 0, read: (e) => e.measurements.thighCm ?? null },
         { pomKey: "knee", pomName: "Vòng gối (Knee)", defaultAddCm: 0, read: (e) => e.measurements.kneeCm ?? null },
         { pomKey: "hemOpening", pomName: "Rộng ống lai (Leg Opening)", defaultAddCm: 0, read: (e) => e.measurements.hemOpeningCm ?? null },
         { pomKey: "inseam", pomName: "Dài sườn trong (Inseam)", defaultAddCm: 0, read: (e) => e.measurements.inseamCm ?? null },
+        { pomKey: "outseam", pomName: "Dài sườn ngoài (Outseam)", defaultAddCm: 0, read: (e) => e.measurements.outseamCm ?? null },
         { pomKey: "frontRise", pomName: "Hạ đáy trước (Front Rise)", defaultAddCm: 0, read: (e) => e.measurements.frontRiseCm ?? null },
         { pomKey: "backRise", pomName: "Hạ đáy sau (Back Rise)", defaultAddCm: 0, read: (e) => e.measurements.backRiseCm ?? null },
       ]
     : isTop
       ? [
-          { pomKey: "chest", pomName: "Ngang ngực / Vòng ngực (Chest)", defaultAddCm: 2.0, read: (e) => e.measurements.chestCm ?? null },
+          { pomKey: "chest", pomName: "Vòng ngực (Chest)", defaultAddCm: 2.0, read: (e) => e.measurements.chestCm ?? null },
           { pomKey: "shoulder", pomName: "Ngang vai (Shoulder)", defaultAddCm: 1.0, read: (e) => e.measurements.shoulderCm ?? null },
           { pomKey: "bodyLength", pomName: "Dài áo (Body Length)", defaultAddCm: 2.0, read: (e) => e.measurements.bodyLengthCm ?? null },
           { pomKey: "sleeveLength", pomName: "Dài tay (Sleeve Length)", defaultAddCm: 1.5, read: (e) => e.measurements.sleeveLengthCm ?? null },
@@ -140,7 +563,6 @@ export function buildAuditRowsFromStudioGrading(
             { pomKey: "rHem", pomName: "Bán kính lai R2 (cm)", defaultAddCm: 0, read: (e) => e.measurements.rHemCm },
           ];
 
-  // If digitized pattern (custom pieces), also add per-piece W & H rows so user can audit ANY uploaded image pattern!
   const isDigitized = grading.entries[0]?.geometry.pieces.some((p) =>
     p.englishName.includes("Digitized")
   );
@@ -190,7 +612,6 @@ export function buildAuditRowsFromStudioGrading(
       const val = f.read(e);
       const rounded = val !== null ? roundCm(val, 2) : null;
       patternBySize[e.size] = rounded;
-      // Initialize Spec equal to Pattern so user can immediately edit or upload Tech Pack Excel/CSV!
       specBySize[e.size] = rounded;
     }
     return {
@@ -205,10 +626,17 @@ export function buildAuditRowsFromStudioGrading(
   });
 }
 
+// Recognize ALL real garment size tokens including Gerber kids/adult 2C..14Y..8XL, odd/even numeric 1..44, slash 0/23
+const SIZE_CODE_REGEX =
+  /^(?:[2-8]?X[SL]|XX[SL]|[SML]|1X|2X|3X|4X|5X|6X|7X|8X|\d{1,2}[CYM]|\d{1,2}\/\d{2}|(?:[1-9]|[1-4]\d))$/i;
+
+function normalizeSizeToken(raw: string): string {
+  return raw.replace(/^Size\s*/i, "").trim().toUpperCase();
+}
+
 /**
- * Parse an uploaded AAMA / ASTM / Gerber / AutoCAD .DXF file completely client-side!
- * Extracts every BLOCK (or root ENTITIES) piece contour, detects its unit (mm / cm / in) and size code,
- * and measures Width, Height, and Perimeter per piece per size!
+ * Parse an uploaded AAMA / ASTM / Gerber / Optitex / AutoCAD `.DXF` file completely client-side!
+ * Preserves BOTH Cut (Layer 1/0) and Sew (Layer 14/SEW) contours per piece per size (supports 1..30+ sizes!).
  */
 export function parseDxfPatternFile(
   dxfText: string,
@@ -235,55 +663,81 @@ export function parseDxfPatternFile(
     }
   }
 
+  interface RawPolyChain {
+    layer: string;
+    pts: Point2D[];
+  }
+
   interface RawBlock {
     name: string;
     pieceNameText?: string;
     sizeText?: string;
-    pts: Array<{ x: number; y: number }>;
+    chains: RawPolyChain[];
   }
 
   const blocks: RawBlock[] = [];
+  const rootChains: RawPolyChain[] = [];
   let inSection = "";
   let currentBlock: RawBlock | null = null;
   let currentEntity = "";
   let inPolyline = false;
+  let activeChain: RawPolyChain | null = null;
   let curX: number | null = null;
   let curY: number | null = null;
   let curX2: number | null = null;
   let curY2: number | null = null;
   let curLayer = "1";
-  const rootPts: Array<{ x: number; y: number }> = [];
 
-  const flushLineOrVertex = (target: Array<{ x: number; y: number }>) => {
-    if (curX !== null && curY !== null) {
-      target.push({ x: curX, y: curY });
-    }
-    if (curX2 !== null && curY2 !== null) {
-      target.push({ x: curX2, y: curY2 });
-    }
-    curX = null;
-    curY = null;
-    curX2 = null;
-    curY2 = null;
+  const pushChainToOwner = (ch: RawPolyChain | null) => {
+    if (!ch || ch.pts.length < 2) return;
+    if (currentBlock) currentBlock.chains.push(ch);
+    else rootChains.push(ch);
   };
 
   for (let i = 0; i < pairs.length; i++) {
     const { code, val } = pairs[i];
 
     if (code === 0) {
-      // Flush pending entity before switching
-      const activePts = currentBlock ? currentBlock.pts : rootPts;
-      if (
-        (currentEntity === "LINE" || currentEntity === "VERTEX") &&
-        (curLayer === "1" || curLayer === "0" || curLayer === "14" || curLayer === "CUT")
+      // Flush pending LINE or VERTEX
+      if (currentEntity === "VERTEX" && activeChain && curX !== null && curY !== null) {
+        activeChain.pts.push({ x: curX, y: curY });
+      } else if (
+        currentEntity === "LINE" &&
+        curX !== null &&
+        curY !== null &&
+        curX2 !== null &&
+        curY2 !== null
       ) {
-        flushLineOrVertex(activePts);
-      } else {
-        curX = null;
-        curY = null;
-        curX2 = null;
-        curY2 = null;
+        const owner = currentBlock ? currentBlock.chains : rootChains;
+        const last = owner[owner.length - 1];
+        if (
+          last &&
+          last.layer === curLayer &&
+          last.pts.length > 0 &&
+          Math.hypot(
+            last.pts[last.pts.length - 1].x - curX,
+            last.pts[last.pts.length - 1].y - curY
+          ) < 0.5
+        ) {
+          last.pts.push({ x: curX2, y: curY2 });
+        } else {
+          owner.push({
+            layer: curLayer,
+            pts: [
+              { x: curX, y: curY },
+              { x: curX2, y: curY2 },
+            ],
+          });
+        }
+      } else if (currentEntity === "LWPOLYLINE" && activeChain) {
+        pushChainToOwner(activeChain);
+        activeChain = null;
       }
+
+      curX = null;
+      curY = null;
+      curX2 = null;
+      curY2 = null;
 
       if (val === "SECTION") {
         const next = pairs[i + 1];
@@ -293,32 +747,43 @@ export function parseDxfPatternFile(
       if (val === "ENDSEC") {
         inSection = "";
         currentBlock = null;
+        activeChain = null;
         continue;
       }
       if (val === "BLOCK" && inSection === "BLOCKS") {
-        currentBlock = { name: "", pts: [] };
+        currentBlock = { name: "", chains: [] };
         currentEntity = "BLOCK";
         continue;
       }
       if (val === "ENDBLK" && currentBlock) {
         if (
-          currentBlock.pts.length >= 3 &&
+          currentBlock.chains.length > 0 &&
           !currentBlock.name.startsWith("*")
         ) {
           blocks.push(currentBlock);
         }
         currentBlock = null;
         currentEntity = "";
+        activeChain = null;
         continue;
       }
       if (val === "POLYLINE") {
         inPolyline = true;
         currentEntity = "POLYLINE";
         curLayer = "1";
+        activeChain = { layer: curLayer, pts: [] };
+        continue;
+      }
+      if (val === "LWPOLYLINE") {
+        currentEntity = "LWPOLYLINE";
+        curLayer = "1";
+        activeChain = { layer: curLayer, pts: [] };
         continue;
       }
       if (val === "SEQEND") {
         inPolyline = false;
+        pushChainToOwner(activeChain);
+        activeChain = null;
         currentEntity = "";
         continue;
       }
@@ -332,6 +797,9 @@ export function parseDxfPatternFile(
     }
     if (code === 8) {
       curLayer = val.toUpperCase();
+      if (activeChain && (currentEntity === "POLYLINE" || currentEntity === "LWPOLYLINE")) {
+        activeChain.layer = curLayer;
+      }
     }
     if (currentEntity === "TEXT" && code === 1 && currentBlock) {
       if (/^Piece Name:/i.test(val)) {
@@ -340,13 +808,12 @@ export function parseDxfPatternFile(
         currentBlock.sizeText = val.replace(/^Size:\s*/i, "").trim();
       }
     }
-    if (currentEntity === "LWPOLYLINE") {
-      if (code === 10) {
-        curX = parseFloat(val);
-      } else if (code === 20 && curX !== null) {
+    if (currentEntity === "LWPOLYLINE" && activeChain) {
+      if (code === 10) curX = parseFloat(val);
+      else if (code === 20 && curX !== null) {
         const y = parseFloat(val);
         if (!Number.isNaN(curX) && !Number.isNaN(y)) {
-          (currentBlock ? currentBlock.pts : rootPts).push({ x: curX, y });
+          activeChain.pts.push({ x: curX, y });
         }
         curX = null;
       }
@@ -361,64 +828,101 @@ export function parseDxfPatternFile(
     }
   }
 
-  if (blocks.length === 0 && rootPts.length >= 3) {
-    blocks.push({ name: filename.replace(/\.dxf$/i, ""), pts: rootPts });
+  if (activeChain) pushChainToOwner(activeChain);
+
+  if (blocks.length === 0 && rootChains.length > 0) {
+    // Split disconnected root contours into individual pieces if no BLOCKS exist
+    const mainChains = rootChains.filter((c) => c.pts.length >= 3);
+    mainChains.forEach((ch, idx) => {
+      blocks.push({
+        name: `${filename.replace(/\.dxf$/i, "")}_P${idx + 1}`,
+        chains: [ch],
+      });
+    });
   }
 
-  // Estimate unit if header didn't specify: typical garment piece height is 30..120 cm (300..1200 mm, 12..48 in)
+  // Estimate source unit if header didn't specify
   let maxSpan = 0;
   for (const b of blocks) {
-    let minX = Infinity;
-    let maxX = -Infinity;
-    let minY = Infinity;
-    let maxY = -Infinity;
-    for (const p of b.pts) {
-      if (p.x < minX) minX = p.x;
-      if (p.x > maxX) maxX = p.x;
-      if (p.y < minY) minY = p.y;
-      if (p.y > maxY) maxY = p.y;
+    for (const ch of b.chains) {
+      const bb = computeBoundingBoxFromPoints(ch.pts);
+      maxSpan = Math.max(maxSpan, bb.width, bb.height);
     }
-    maxSpan = Math.max(maxSpan, maxX - minX, maxY - minY);
   }
   const detectedUnit: "mm" | "cm" | "in" =
     headerUnit ?? (maxSpan > 220 ? "mm" : maxSpan < 45 ? "in" : "cm");
-  const toCm = detectedUnit === "mm" ? 0.1 : detectedUnit === "in" ? 2.54 : 1;
+  const toMm = detectedUnit === "mm" ? 1 : detectedUnit === "in" ? 25.4 : 10;
 
   const pieces: ParsedDxfPieceSummary[] = [];
-  const sizeSet = new Set<SizeCode>();
+  const piecesBySize: Record<SizeCode, AuditPieceGeometry[]> = {};
+  const sizeOrder: SizeCode[] = [];
 
-  for (const b of blocks) {
-    let minX = Infinity;
-    let maxX = -Infinity;
-    let minY = Infinity;
-    let maxY = -Infinity;
-    let perim = 0;
-    for (let k = 0; k < b.pts.length; k++) {
-      const p = b.pts[k];
-      if (p.x < minX) minX = p.x;
-      if (p.x > maxX) maxX = p.x;
-      if (p.y < minY) minY = p.y;
-      if (p.y > maxY) maxY = p.y;
-      if (k > 0) {
-        perim += Math.hypot(p.x - b.pts[k - 1].x, p.y - b.pts[k - 1].y);
+  for (let bIdx = 0; bIdx < blocks.length; bIdx++) {
+    const b = blocks[bIdx];
+    const isSewLayer = (l: string) => l === "14" || l.includes("SEW") || l === "8";
+    const isCutLayer = (l: string) =>
+      l === "1" || l === "0" || l.includes("CUT") || l.includes("BOUND");
+    const isInternalLayer = (l: string) =>
+      l === "8" || l === "11" || l.includes("INT") || l.includes("DART");
+
+    const cutCandidates = b.chains.filter((c) => isCutLayer(c.layer) && c.pts.length >= 3);
+    const sewCandidates = b.chains.filter((c) => isSewLayer(c.layer) && c.pts.length >= 3);
+    const allLong = b.chains.filter((c) => c.pts.length >= 3);
+
+    const pickLargest = (list: RawPolyChain[]): Point2D[] => {
+      if (list.length === 0) return [];
+      let best = list[0];
+      let bestPerim = polygonPerimeterMm(best.pts);
+      for (let k = 1; k < list.length; k++) {
+        const p = polygonPerimeterMm(list[k].pts);
+        if (p > bestPerim) {
+          bestPerim = p;
+          best = list[k];
+        }
       }
-    }
-    const widthCm = roundCm((maxX - minX) * toCm, 2);
-    const heightCm = roundCm((maxY - minY) * toCm, 2);
+      return best.pts;
+    };
+
+    const rawCut = pickLargest(cutCandidates.length > 0 ? cutCandidates : allLong);
+    if (rawCut.length < 3) continue;
+    const rawSew = pickLargest(sewCandidates);
+
+    // Convert DXF (Y-up) -> SVG CAD mm (Y-down: flip Y cleanly!)
+    const flipToMm = (pts: Point2D[]): Point2D[] =>
+      pts.map((p) => ({ x: roundMm(p.x * toMm), y: roundMm(-p.y * toMm) }));
+
+    const cutPolyMm = flipToMm(rawCut);
+    const sewPolyMm = rawSew.length >= 3 ? flipToMm(rawSew) : cutPolyMm;
+    const internalPolysMm = b.chains
+      .filter((c) => isInternalLayer(c.layer) && c.pts !== rawCut && c.pts !== rawSew && c.pts.length >= 2)
+      .map((c) => flipToMm(c.pts));
+
+    const bboxMm = computeBoundingBoxFromPoints(cutPolyMm);
+    const widthCm = roundCm(bboxMm.width / 10, 2);
+    const heightCm = roundCm(bboxMm.height / 10, 2);
     if (widthCm < 1 && heightCm < 1) continue;
 
-    // Infer size from AAMA `Size:` text OR suffix like `_M`, `-XL`, `_28`
-    let size: SizeCode = b.sizeText || "";
+    // Infer size from AAMA `Size:` text OR suffix like `_M`, `-2XL`, `_10C`, `_14Y`, `_13`, `_0/23`
+    let size: SizeCode = b.sizeText ? normalizeSizeToken(b.sizeText) : "";
     if (!size) {
-      const m = b.name.match(/(?:_|-|\s)(2XS|XS|S|M|L|XL|2XL|3XL|4XL|5XL|6XL|\d{1,2}(?:\/\d{2})?)$/i);
+      const m = b.name.match(
+        /(?:_|-|\s)([2-8]?X[SL]|XX[SL]|[SML]|\d{1,2}[CYM]|\d{1,2}\/\d{2}|\d{1,2})$/i
+      );
       size = m ? m[1].toUpperCase() : "M";
     }
-    sizeSet.add(size);
+    if (!sizeOrder.includes(size)) sizeOrder.push(size);
 
-    const pieceName = (
-      b.pieceNameText ||
-      b.name.replace(/(?:_|-|\s)(2XS|XS|S|M|L|XL|2XL|3XL|4XL|5XL|6XL|\d{1,2}(?:\/\d{2})?)$/i, "")
-    ).trim() || b.name;
+    const pieceName =
+      (
+        b.pieceNameText ||
+        b.name.replace(
+          /(?:_|-|\s)([2-8]?X[SL]|XX[SL]|[SML]|\d{1,2}[CYM]|\d{1,2}\/\d{2}|\d{1,2})$/i,
+          ""
+        )
+      ).trim() || b.name;
+
+    const pieceKey = pieceName.toLowerCase().replace(/\s+/g, "_");
+    const perimCm = roundCm(polygonPerimeterMm(sewPolyMm) / 10, 2);
 
     pieces.push({
       blockName: b.name,
@@ -426,11 +930,82 @@ export function parseDxfPatternFile(
       size,
       widthCm,
       heightCm,
-      perimeterCm: roundCm(perim * toCm, 2),
+      perimeterCm: perimCm,
+    });
+
+    if (!piecesBySize[size]) piecesBySize[size] = [];
+    piecesBySize[size].push({
+      pieceKey,
+      code: `P-${String(piecesBySize[size].length + 1).padStart(2, "0")}`,
+      name: pieceName,
+      size,
+      cutPolyMm,
+      sewPolyMm,
+      internalPolysMm,
+      bboxMm,
+      widthCm,
+      heightCm,
+      perimeterCm: perimCm,
     });
   }
 
-  const sizes = Array.from(sizeSet);
+  // If DXF pieces inside each size all sit at origin (0,0) overlapping each other, neatly pack them side-by-side!
+  const sizes = sizeOrder.length > 0 ? sizeOrder : ["M"];
+  const baseSize = sizes.includes("M")
+    ? "M"
+    : sizes[Math.floor(sizes.length / 2)] ?? sizes[0];
+
+  // Check if base size pieces overlap near origin and auto-layout them consistently across all sizes
+  const baseList = piecesBySize[baseSize] ?? [];
+  const shouldAutoPack =
+    baseList.length > 1 &&
+    baseList.every(
+      (pc) =>
+        Math.abs(pc.bboxMm.minX - baseList[0].bboxMm.minX) < 80 &&
+        Math.abs(pc.bboxMm.minY - baseList[0].bboxMm.minY) < 80
+    );
+
+  if (shouldAutoPack) {
+    const offsetsByKey = new Map<string, { dx: number; dy: number }>();
+    let curX = 0;
+    let curY = 0;
+    let rowMaxH = 0;
+    const maxRowW = 2200;
+    for (const bp of baseList) {
+      if (curX > 0 && curX + bp.bboxMm.width > maxRowW) {
+        curX = 0;
+        curY += rowMaxH + 120;
+        rowMaxH = 0;
+      }
+      offsetsByKey.set(bp.pieceKey, {
+        dx: curX - bp.bboxMm.minX,
+        dy: curY - bp.bboxMm.minY,
+      });
+      curX += bp.bboxMm.width + 110;
+      if (bp.bboxMm.height > rowMaxH) rowMaxH = bp.bboxMm.height;
+    }
+
+    for (const sz of sizes) {
+      for (const pc of piecesBySize[sz] ?? []) {
+        const off = offsetsByKey.get(pc.pieceKey);
+        if (!off) continue;
+        const shift = (pts: Point2D[]) =>
+          pts.map((p) => ({ x: roundMm(p.x + off.dx), y: roundMm(p.y + off.dy) }));
+        pc.cutPolyMm = shift(pc.cutPolyMm);
+        pc.sewPolyMm = shift(pc.sewPolyMm);
+        pc.internalPolysMm = pc.internalPolysMm.map(shift);
+        pc.bboxMm = computeBoundingBoxFromPoints(pc.cutPolyMm);
+      }
+    }
+  }
+
+  // Compute combined base bbox
+  const allBasePts = (piecesBySize[baseSize] ?? []).flatMap((p) => p.cutPolyMm);
+  const baseBboxMm =
+    allBasePts.length > 0
+      ? computeBoundingBoxFromPoints(allBasePts)
+      : { minX: 0, minY: 0, maxX: 500, maxY: 500, width: 500, height: 500 };
+
   const pomBySize: Record<string, Record<SizeCode, number>> = {};
   for (const pc of pieces) {
     const keyH = `${pc.pieceName} — Dài`;
@@ -444,149 +1019,310 @@ export function parseDxfPatternFile(
   return {
     filename,
     detectedUnit,
-    sizes: sizes.length > 0 ? sizes : ["M"],
+    sizes,
     pieces,
     pomBySize,
+    dataset: {
+      sourceName: filename,
+      sourceType: "dxf",
+      detectedUnit,
+      baseSize,
+      sizes,
+      piecesBySize,
+      baseBboxMm,
+    },
   };
 }
 
 /**
- * Parse pasted Excel/Google-Sheets TSV or uploaded CSV spec table:
- * Expected header row: `Vị trí đo | S | M | L | XL` (or numeric sizes `26 | 28 | 30...`)
+ * Core smart 2D-grid Spec Sheet parser (works for BOTH SheetJS `.xlsx`/`.xls` grids AND pasted TSV/CSV!).
+ * Handles:
+ * - Multi-row merged size headers (e.g. row 1: 2,4,6..16 + row 2: S,M,L..6XL -> 17 sizes!)
+ * - Up to 30+ sizes (2C..14Y..XS..8XL, 1..13, 25..38, 0/23..11/29)
+ * - US fractional inches ("27 1/2", "11 3/4", "3 5/8") + auto unit detection (cm vs in)
+ * - Auto Ref Pts & Tolerance (`Tol +/-`) extraction!
  */
-export function parseSpecTableText(raw: string): {
-  sizes: SizeCode[];
-  rows: Array<{ pomName: string; values: Record<SizeCode, number | null> }>;
-} {
-  const lines = raw
-    .replace(/\r\n/g, "\n")
-    .split("\n")
-    .map((l) => l.trim())
-    .filter((l) => l.length > 0);
-  if (lines.length < 2) return { sizes: [], rows: [] };
+export function parseSpecGrid(grid: unknown[][], sheetName = "Sheet1"): ParsedSpecSheet {
+  const strGrid: string[][] = grid.map((row) =>
+    Array.isArray(row)
+      ? row.map((cell) => (cell === null || cell === undefined ? "" : String(cell).trim()))
+      : []
+  );
 
-  const sep = lines[0].includes("\t") ? "\t" : lines[0].includes(";") ? ";" : ",";
-  const headerCells = lines[0].split(sep).map((c) => c.trim().replace(/^"|"$/g, ""));
-  // First column is POM name; remaining non-empty columns are Size headers
-  const sizeCols: Array<{ idx: number; code: SizeCode }> = [];
-  for (let c = 1; c < headerCells.length; c++) {
-    const label = headerCells[c];
-    if (!label) continue;
-    if (/^(tol|dung sai|unit|đơn vị|ghi chú|note|cộng|add)/i.test(label)) continue;
-    sizeCols.push({ idx: c, code: label.replace(/^Size\s*/i, "").trim() });
-  }
-  if (sizeCols.length === 0) return { sizes: [], rows: [] };
+  // Detect unit across whole sheet text (inches vs cm)
+  const fullText = strGrid.slice(0, 60).flat().join(" ");
+  const hasFractionValues = strGrid
+    .slice(0, 50)
+    .flat()
+    .some((c) => /^\d+\s+[1357]\/[248]$|^[1357]\/[248]$/.test(c));
+  const explicitInch = /\b(inches|inch|in\s+inches|circumference\s+in\s+inches)\b/i.test(fullText);
+  const explicitCm = /\b(\(in\s+cm\)|\(cm\)|centimet)/i.test(fullText);
+  const detectedUnit: AuditUnit =
+    explicitInch || (hasFractionValues && !explicitCm) ? "in" : "cm";
+  const multToCm = detectedUnit === "in" ? 2.54 : 1;
 
-  const rows: Array<{ pomName: string; values: Record<SizeCode, number | null> }> = [];
-  for (let r = 1; r < lines.length; r++) {
-    const cells = lines[r].split(sep).map((c) => c.trim().replace(/^"|"$/g, ""));
-    const pomName = cells[0];
-    if (!pomName) continue;
-    const values: Record<SizeCode, number | null> = {};
-    let hasNum = false;
-    for (const sc of sizeCols) {
-      const rawNum = (cells[sc.idx] ?? "").replace(",", ".");
-      const num = parseFloat(rawNum);
-      if (!Number.isNaN(num)) {
-        values[sc.code] = roundCm(num, 2);
-        hasNum = true;
-      } else {
-        values[sc.code] = null;
+  // Score every row to locate the Size Header row (supports 2 adjacent stacked size rows!)
+  const isSizeCell = (cell: string): boolean => {
+    const cleaned = normalizeSizeToken(cell);
+    if (!cleaned || cleaned.length > 8) return false;
+    if (/^(TOL|REF|NO|STT|POM|SIZE|SIZES|SPEC|SELF|LINING|UNIT)$/i.test(cleaned)) {
+      return false;
+    }
+    return SIZE_CODE_REGEX.test(cleaned);
+  };
+
+  let bestRowIdx = -1;
+  let bestScore = 0;
+  const maxScanRow = Math.min(strGrid.length, 45);
+  for (let r = 0; r < maxScanRow; r++) {
+    const row = strGrid[r];
+    let sizeHits = 0;
+    const seen = new Set<string>();
+    for (let c = 1; c < row.length; c++) {
+      if (isSizeCell(row[c])) {
+        sizeHits++;
+        seen.add(normalizeSizeToken(row[c]));
       }
     }
-    if (hasNum) {
-      rows.push({ pomName, values });
+    // Check if r and r+1 together form a split 2-row size header (like Kids 2..16 on row r & Adult S..6XL on row r+1!)
+    let combinedHits = sizeHits;
+    if (r + 1 < maxScanRow) {
+      const nextRow = strGrid[r + 1];
+      let nextDisjointHits = 0;
+      for (let c = 1; c < nextRow.length; c++) {
+        if (!isSizeCell(row[c]) && isSizeCell(nextRow[c])) {
+          nextDisjointHits++;
+        }
+      }
+      if (nextDisjointHits >= 3 && sizeHits >= 2) {
+        combinedHits += nextDisjointHits;
+      }
     }
+    // Skip rows that are actually measurements (e.g. TO FIT CHEST: 56 60 64... where values > 48!)
+    const rowLabel = row.slice(0, 4).join(" ").toLowerCase();
+    if (/to fit|chest|height|waist|hip|inseam|length|sleeve/i.test(rowLabel)) {
+      continue;
+    }
+    if (combinedHits >= 2 && combinedHits > bestScore && seen.size >= 2) {
+      bestScore = combinedHits;
+      bestRowIdx = r;
+    }
+  }
+
+  if (bestRowIdx === -1) {
+    return { sheetName, detectedUnit, sizes: [], rows: [] };
+  }
+
+  // Merge columns from bestRowIdx and (if disjoint) bestRowIdx + 1!
+  const headerRow1 = strGrid[bestRowIdx] ?? [];
+  const headerRow2 = strGrid[bestRowIdx + 1] ?? [];
+  const row2Label = headerRow2.slice(0, 4).join(" ").toLowerCase();
+  const row2HasDisjointSizes =
+    bestRowIdx + 1 < strGrid.length &&
+    !/to fit|chest|height|waist|hip|inseam|length|sleeve/i.test(row2Label) &&
+    headerRow2.filter((cell, c) => c >= 1 && !isSizeCell(headerRow1[c] ?? "") && isSizeCell(cell)).length >= 2;
+
+  const maxCols = Math.max(headerRow1.length, row2HasDisjointSizes ? headerRow2.length : 0);
+  const sizeCols: Array<{ col: number; code: SizeCode }> = [];
+  const usedSizes = new Set<string>();
+
+  for (let c = 1; c < maxCols; c++) {
+    const v1 = headerRow1[c] ?? "";
+    const v2 = row2HasDisjointSizes ? headerRow2[c] ?? "" : "";
+    const chosen = isSizeCell(v1) ? v1 : isSizeCell(v2) ? v2 : "";
+    if (!chosen) continue;
+    const code = normalizeSizeToken(chosen);
+    if (usedSizes.has(code)) continue;
+    usedSizes.add(code);
+    sizeCols.push({ col: c, code });
+  }
+
+  if (sizeCols.length === 0) {
+    return { sheetName, detectedUnit, sizes: [], rows: [] };
+  }
+
+  const firstSizeCol = sizeCols[0].col;
+
+  // Detect optional Ref Pts & Tol +/- columns in rows around the header
+  let tolCol = -1;
+  let refCol = -1;
+  for (let r = Math.max(0, bestRowIdx - 1); r <= Math.min(strGrid.length - 1, bestRowIdx + 5); r++) {
+    const row = strGrid[r];
+    for (let c = 0; c < firstSizeCol; c++) {
+      const cell = (row[c] ?? "").toLowerCase();
+      if (tolCol === -1 && /tol|dung sai|\+\/-/.test(cell)) tolCol = c;
+      if (refCol === -1 && /ref|code|mã/.test(cell)) refCol = c;
+    }
+  }
+
+  const dataStartRow = row2HasDisjointSizes ? bestRowIdx + 2 : bestRowIdx + 1;
+  const rows: ImportedSpecRow[] = [];
+
+  for (let r = dataStartRow; r < strGrid.length; r++) {
+    const row = strGrid[r];
+    if (!row || row.length === 0) continue;
+
+    // Extract POM name from the leftmost text column(s) before firstSizeCol (skipping pure row number like "1", "2")
+    let pomName = "";
+    for (let c = 0; c < firstSizeCol; c++) {
+      if (c === tolCol || c === refCol) continue;
+      const val = (row[c] ?? "").trim();
+      if (!val) continue;
+      if (/^\d{1,2}\.?$/.test(val)) continue; // skip row index "1", "2", ...
+      if (/^[A-Z]\d?$/.test(val) && val.length <= 2) {
+        if (refCol === -1) refCol = c;
+        continue;
+      }
+      pomName = pomName ? `${pomName} — ${val}` : val;
+    }
+
+    if (!pomName) continue;
+    // Skip reference body rows & non-garment rows
+    if (
+      /^(to fit|number of buttons|general measurements|collar & neck|sleeve measurements|button placement|embroidery|point of measurement|finished garment|sizes?)$/i.test(
+        pomName.trim()
+      ) ||
+      /^to fit\s+/i.test(pomName.trim())
+    ) {
+      continue;
+    }
+
+    const valuesCm: Record<SizeCode, number | null> = {};
+    let numericHits = 0;
+    for (const sc of sizeCols) {
+      const parsed = parseGarmentNumber(row[sc.col]);
+      if (parsed !== null) {
+        valuesCm[sc.code] = roundCm(parsed * multToCm, 2);
+        numericHits++;
+      } else {
+        valuesCm[sc.code] = null;
+      }
+    }
+
+    if (numericHits === 0) continue;
+
+    const rawTol = tolCol >= 0 ? parseGarmentNumber(row[tolCol]) : null;
+    const toleranceCm =
+      rawTol !== null ? roundCm(Math.abs(rawTol) * multToCm, 2) : null;
+    const refCode = refCol >= 0 ? (row[refCol] ?? "").trim() || undefined : undefined;
+
+    rows.push({
+      refCode,
+      pomName,
+      toleranceCm,
+      valuesCm,
+    });
   }
 
   return {
+    sheetName,
+    detectedUnit,
     sizes: sizeCols.map((s) => s.code),
     rows,
   };
 }
 
 /**
- * Parse an uploaded `.xlsx` Excel Tech Pack file completely client-side using JSZip + DOMParser!
+ * Parse ANY uploaded Excel workbook (`.xlsx`, `.xls`, `.xlsm`, `.ods`) via SheetJS!
+ * Returns all sheets with parsed sizes & rows, auto-selecting the richest Spec sheet!
  */
-export async function parseSpecXlsxBuffer(buffer: ArrayBuffer): Promise<{
-  sizes: SizeCode[];
-  rows: Array<{ pomName: string; values: Record<SizeCode, number | null> }>;
-}> {
-  const zip = await JSZip.loadAsync(buffer);
-  const sstFile = zip.file("xl/sharedStrings.xml");
-  const sst: string[] = [];
-  const parser = new DOMParser();
+export function parseSpecWorkbookBuffer(
+  buffer: ArrayBuffer,
+  filename: string
+): ParsedSpecWorkbook {
+  const wb = XLSX.read(buffer, { type: "array", raw: false });
+  const sheets: ParsedSpecSheet[] = [];
 
-  if (sstFile) {
-    const sstXml = await sstFile.async("string");
-    const doc = parser.parseFromString(sstXml, "application/xml");
-    const sis = Array.from(doc.getElementsByTagName("si"));
-    for (const si of sis) {
-      const ts = Array.from(si.getElementsByTagName("t"));
-      sst.push(ts.map((t) => t.textContent ?? "").join(""));
-    }
+  for (const name of wb.SheetNames) {
+    const ws = wb.Sheets[name];
+    if (!ws) continue;
+    const aoa = XLSX.utils.sheet_to_json<unknown[]>(ws, {
+      header: 1,
+      defval: "",
+      blankrows: false,
+    });
+    const parsed = parseSpecGrid(aoa, name);
+    sheets.push(parsed);
   }
 
-  // Read first worksheet
-  const sheetFile = zip.file("xl/worksheets/sheet1.xml");
-  if (!sheetFile) return { sizes: [], rows: [] };
-  const sheetXml = await sheetFile.async("string");
-  const sdoc = parser.parseFromString(sheetXml, "application/xml");
-  const rowEls = Array.from(sdoc.getElementsByTagName("row"));
-
-  const colLetterToIdx = (ref: string): number => {
-    const letters = ref.replace(/[0-9]/g, "");
-    let idx = 0;
-    for (let i = 0; i < letters.length; i++) {
-      idx = idx * 26 + (letters.charCodeAt(i) - 64);
+  // Pick best sheet: prefer sheet named SPEC with rows, otherwise sheet with most rows
+  let defaultIdx = 0;
+  let bestScore = -1;
+  sheets.forEach((sh, idx) => {
+    const nameBonus = /spec|thong\s*so|grade|size|measure/i.test(sh.sheetName) ? 50 : 0;
+    const score = sh.rows.length * 10 + sh.sizes.length * 2 + (sh.rows.length > 0 ? nameBonus : 0);
+    if (score > bestScore) {
+      bestScore = score;
+      defaultIdx = idx;
     }
-    return Math.max(0, idx - 1);
+  });
+
+  return {
+    filename,
+    sheets,
+    defaultSheetIndex: defaultIdx,
   };
-
-  const grid: string[][] = [];
-  for (const rEl of rowEls) {
-    const cells = Array.from(rEl.getElementsByTagName("c"));
-    const rowArr: string[] = [];
-    for (const cEl of cells) {
-      const ref = cEl.getAttribute("r") ?? "A1";
-      const col = colLetterToIdx(ref);
-      const t = cEl.getAttribute("t") ?? "";
-      const vEl = cEl.getElementsByTagName("v")[0];
-      const isEl = cEl.getElementsByTagName("is")[0];
-      let val = "";
-      if (t === "s" && vEl?.textContent) {
-        val = sst[parseInt(vEl.textContent, 10)] ?? "";
-      } else if (t === "inlineStr" && isEl) {
-        val = isEl.textContent ?? "";
-      } else if (vEl?.textContent) {
-        val = vEl.textContent;
-      }
-      rowArr[col] = val.trim();
-    }
-    if (rowArr.some((x) => x && x.length > 0)) {
-      grid.push(rowArr);
-    }
-  }
-
-  // Locate header row containing size codes (e.g. S, M, L, XL or 26, 28, 30)
-  const headerIdx = grid.findIndex((row) =>
-    row.some((c) => /^(2XS|XS|S|M|L|XL|2XL|3XL|26|28|30|32|0\/23|Size\s+M)$/i.test(c ?? ""))
-  );
-  if (headerIdx === -1) {
-    const tsv = grid.map((r) => r.join("\t")).join("\n");
-    return parseSpecTableText(tsv);
-  }
-  const tsv = grid
-    .slice(headerIdx)
-    .map((r) => r.map((c) => c ?? "").join("\t"))
-    .join("\n");
-  return parseSpecTableText(tsv);
 }
 
 /**
- * Normalize Vietnamese text for fuzzy matching between Excel Spec POM names & Studio Pattern POM keys
+ * Backward-compatible helper for `.xlsx` / `.xls` buffer -> single best sheet result
  */
-export function matchPomNameToKey(pomName: string, candidates: SpecAuditRow[]): SpecAuditRow | null {
+export async function parseSpecXlsxBuffer(buffer: ArrayBuffer): Promise<{
+  sizes: SizeCode[];
+  rows: Array<{ pomName: string; values: Record<SizeCode, number | null>; toleranceCm?: number | null }>;
+  detectedUnit: AuditUnit;
+}> {
+  const wb = parseSpecWorkbookBuffer(buffer, "spec.xlsx");
+  const sh = wb.sheets[wb.defaultSheetIndex];
+  if (!sh) return { sizes: [], rows: [], detectedUnit: "cm" };
+  return {
+    sizes: sh.sizes,
+    detectedUnit: sh.detectedUnit,
+    rows: sh.rows.map((r) => ({
+      pomName: r.pomName,
+      values: r.valuesCm,
+      toleranceCm: r.toleranceCm,
+    })),
+  };
+}
+
+/**
+ * Parse pasted Excel / Google Sheets TSV or CSV text cleanly (with fractional inches & multi-size support!)
+ */
+export function parseSpecTableText(raw: string): {
+  sizes: SizeCode[];
+  rows: Array<{ pomName: string; values: Record<SizeCode, number | null>; toleranceCm?: number | null }>;
+  detectedUnit: AuditUnit;
+} {
+  const lines = raw
+    .replace(/\r\n/g, "\n")
+    .split("\n")
+    .filter((l) => l.trim().length > 0);
+  if (lines.length < 2) return { sizes: [], rows: [], detectedUnit: "cm" };
+
+  const sep = lines[0].includes("\t") ? "\t" : lines[0].includes(";") ? ";" : ",";
+  const grid = lines.map((line) =>
+    line.split(sep).map((c) => c.trim().replace(/^"|"$/g, ""))
+  );
+  const parsed = parseSpecGrid(grid, "Pasted");
+  return {
+    sizes: parsed.sizes,
+    detectedUnit: parsed.detectedUnit,
+    rows: parsed.rows.map((r) => ({
+      pomName: r.pomName,
+      values: r.valuesCm,
+      toleranceCm: r.toleranceCm,
+    })),
+  };
+}
+
+/**
+ * Normalize Vietnamese & English POM text for intelligent auto-matching
+ */
+export function matchPomNameToKey(
+  pomName: string,
+  candidates: SpecAuditRow[]
+): SpecAuditRow | null {
   const norm = (s: string) =>
     s
       .toLowerCase()
@@ -598,20 +1334,20 @@ export function matchPomNameToKey(pomName: string, candidates: SpecAuditRow[]): 
   const rules: Array<{ keys: string[]; patterns: RegExp[] }> = [
     { keys: ["chest"], patterns: [/nguc|chest|bust/] },
     { keys: ["shoulder"], patterns: [/vai|shoulder/] },
-    { keys: ["bodyLength"], patterns: [/dai ao|body len|cb len|front len/] },
+    { keys: ["bodyLength"], patterns: [/dai ao|body len|cb len|front len.*hsp/] },
     { keys: ["sleeveLength"], patterns: [/dai tay|sleeve len/] },
     { keys: ["armholeHalf"], patterns: [/nach|armhole/] },
-    { keys: ["sleeveOpeningHalf"], patterns: [/cua tay|cuff|sleeve open/] },
+    { keys: ["sleeveOpeningHalf"], patterns: [/cua tay|cuff|sleeve open|sleeve rib open/] },
     { keys: ["neckWidth"], patterns: [/rong co|neck width/] },
-    { keys: ["waist"], patterns: [/vong eo|lung|waist/] },
+    { keys: ["waist"], patterns: [/vong eo|lung|waist(?!\s*band)/] },
     { keys: ["hip"], patterns: [/mong|hip|seat/] },
     { keys: ["thigh"], patterns: [/dui|thigh/] },
     { keys: ["knee"], patterns: [/goi|knee/] },
-    { keys: ["hemOpening"], patterns: [/ong lai|rong ong|leg open|hem open/] },
+    { keys: ["hemOpening"], patterns: [/ong lai|rong ong|leg open|hem open|hem circum/] },
     { keys: ["inseam"], patterns: [/dai trong|suon trong|inseam/] },
+    { keys: ["outseam"], patterns: [/dai ngoai|suon ngoai|dai quan|outseam|pant len/] },
     { keys: ["frontRise"], patterns: [/day truoc|front rise/] },
     { keys: ["backRise"], patterns: [/day sau|back rise/] },
-    { keys: ["outseam"], patterns: [/dai quan|outseam|pant len/] },
     { keys: ["skirtLength"], patterns: [/dai vay|dai tung|skirt len/] },
   ];
 
@@ -621,7 +1357,11 @@ export function matchPomNameToKey(pomName: string, candidates: SpecAuditRow[]): 
       if (hit) return hit;
     }
   }
-  return candidates.find((c) => norm(c.pomName).includes(q) || q.includes(norm(c.pomName))) ?? null;
+  return (
+    candidates.find(
+      (c) => norm(c.pomName).includes(q) || q.includes(norm(c.pomName))
+    ) ?? null
+  );
 }
 
 /**
@@ -631,30 +1371,40 @@ export function generateAuditReportCsv(
   rows: SpecAuditRow[],
   sizes: SizeCode[],
   styleLabel: string,
-  applyExtraAdd: boolean
+  applyExtraAdd: boolean,
+  displayUnit: AuditUnit = "cm"
 ): string {
+  const uLabel = displayUnit === "in" ? "in" : "cm";
+  const conv = (cm: number | null) =>
+    cm === null ? "" : (displayUnit === "in" ? cm / 2.54 : cm).toFixed(2);
+
   const header = [
     "Vị trí đo (POM)",
-    "Dung sai (±cm)",
-    ...(applyExtraAdd ? ["Cộng thêm (cm)"] : []),
+    "Hệ số đo",
+    `Dung sai (±${uLabel})`,
+    ...(applyExtraAdd ? [`Cộng thêm (${uLabel})`] : []),
     ...sizes.flatMap((s) => [
-      `Tài liệu ${s} (cm)`,
-      `Rập ${s} (cm)`,
-      `Chênh Δ ${s} (cm)`,
+      `Tài liệu ${s} (${uLabel})`,
+      `Rập ${s} (${uLabel})`,
+      `Chênh Δ ${s} (${uLabel})`,
       ...(applyExtraAdd ? [`Mục tiêu mới ${s}`, `Cần chỉnh ${s}`] : []),
     ]),
   ];
 
   const lines: string[] = [
-    `# BÁO CÁO KIỂM TRA KHỚP RẬP VS TÀI LIỆU KỸ THUẬT — ${styleLabel}`,
+    `# BÁO CÁO KIỂM TRA KHỚP RẬP VS TÀI LIỆU KỸ THUẬT (FORMCAD) — ${styleLabel}`,
     header.map((h) => `"${h}"`).join(","),
   ];
 
   for (const row of rows) {
+    const multLabel = row.measurementRule
+      ? `×${row.measurementRule.multiplier} (${row.measurementRule.segments.length} đoạn)`
+      : "Tự động";
     const cells: string[] = [
       `"${row.pomName.replace(/"/g, '""')}"`,
-      String(row.toleranceCm),
-      ...(applyExtraAdd ? [String(row.extraAddCm)] : []),
+      `"${multLabel}"`,
+      conv(row.toleranceCm),
+      ...(applyExtraAdd ? [conv(row.extraAddCm)] : []),
     ];
     for (const sz of sizes) {
       const res = computeAuditCell(
@@ -664,16 +1414,16 @@ export function generateAuditReportCsv(
         applyExtraAdd ? row.extraAddCm : 0
       );
       cells.push(
-        res.specCm !== null ? res.specCm.toFixed(2) : "",
-        res.patternCm !== null ? res.patternCm.toFixed(2) : "",
-        res.diffCm !== null ? (res.diffCm > 0 ? `+${res.diffCm.toFixed(2)}` : res.diffCm.toFixed(2)) : "",
+        conv(res.specCm),
+        conv(res.patternCm),
+        res.diffCm !== null
+          ? `${res.diffCm > 0 ? "+" : ""}${conv(res.diffCm)}`
+          : "",
         ...(applyExtraAdd
           ? [
-              res.targetWithAddCm !== null ? res.targetWithAddCm.toFixed(2) : "",
+              conv(res.targetWithAddCm),
               res.deltaToNewTargetCm !== null
-                ? res.deltaToNewTargetCm > 0
-                  ? `+${res.deltaToNewTargetCm.toFixed(2)}`
-                  : res.deltaToNewTargetCm.toFixed(2)
+                ? `${res.deltaToNewTargetCm > 0 ? "+" : ""}${conv(res.deltaToNewTargetCm)}`
                 : "",
             ]
           : [])

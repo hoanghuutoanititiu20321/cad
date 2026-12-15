@@ -12,6 +12,7 @@ export interface BaggyJeanParams {
   knee: number; // 25.0" = 63.5 cm (13" below crotch)
   hemOpening: number; // 25.0" = 63.5 cm
   inseam: number; // 32.0" = 81.3 cm
+  outseam: number; // 41.5" = 105.4 cm (Outseam incl. waistband)
   frontRise: number; // 9.5" = 24.1 cm (incl. waistband)
   backRise: number; // 15.25" = 38.7 cm (incl. waistband)
   waistbandHeight: number; // 1 5/8" = 4.1 cm
@@ -139,6 +140,19 @@ export const baggyJeanSchema: TemplateSchema = {
       defaultValue: 81.3,
       min: 58,
       max: 96,
+      step: 0.5,
+      unit: "cm",
+    },
+    {
+      key: "outseam",
+      type: "number",
+      group: "measurements",
+      label: 'Dài sườn ngoài (Outseam — 41.5")',
+      shortLabel: "Dài ngoài",
+      description: "Tổng chiều dài sườn ngoài từ đỉnh cạp lưng xuống mép lai thành phẩm",
+      defaultValue: 105.4,
+      min: 76,
+      max: 128,
       step: 0.5,
       unit: "cm",
     },
@@ -295,6 +309,16 @@ export function parseBaggyJeanParams(raw: ParamValues): BaggyJeanParams {
     knee: Math.min(84, Math.max(34, Number(raw.knee ?? 63.5))),
     hemOpening: Math.min(84, Math.max(28, Number(raw.hemOpening ?? 63.5))),
     inseam: Math.min(96, Math.max(58, Number(raw.inseam ?? 81.3))),
+    outseam: Math.min(
+      128,
+      Math.max(
+        76,
+        Number(
+          raw.outseam ??
+            Math.round((Number(raw.inseam ?? 81.3) + 24.1) * 10) / 10
+        )
+      )
+    ),
     frontRise: Math.min(36, Math.max(18, Number(raw.frontRise ?? 24.1))),
     backRise: Math.min(48, Math.max(28, Number(raw.backRise ?? 38.7))),
     waistbandHeight: Math.min(6.5, Math.max(2.8, Number(raw.waistbandHeight ?? 4.1))),

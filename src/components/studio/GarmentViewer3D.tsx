@@ -6,14 +6,27 @@ import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
 import { RoomEnvironment } from "three/examples/jsm/environments/RoomEnvironment.js";
 import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
 import {
+  Activity,
   Camera,
   Eye,
   Grid3X3,
   RefreshCw,
   RotateCw,
   Scissors,
+  Upload,
   User,
+  X,
 } from "lucide-react";
+import {
+  buildCustomDxfGarment3D,
+  classifyDxfPieceRole,
+  DXF_3D_ROLE_LABELS,
+  type Dxf3DPieceRole,
+} from "@/lib/cad/dxf3d";
+import {
+  parseDxfPatternFile,
+  type AuditPatternDataset,
+} from "@/lib/cad/specAudit";
 import {
   MANNEQUIN_STANDARD_GROUPS,
   type MannequinCategory,
@@ -53,6 +66,7 @@ export function GarmentViewer3D({
   activeBaseSize,
 }: GarmentViewer3DProps) {
   const mountRef = useRef<HTMLDivElement>(null);
+  const dxf3dInputRef = useRef<HTMLInputElement>(null);
 
   const isJean = templateId === "baggy-jean";
   const isBomber = templateId === "bomber-jacket";
@@ -73,6 +87,16 @@ export function GarmentViewer3D({
   const [showSeams, setShowSeams] = useState(true);
   const [wireframe, setWireframe] = useState(false);
   const [autoRotate, setAutoRotate] = useState(false);
+
+  // Customer uploaded .DXF 3D Fit & Drape state ("Khách gửi rập lên kiểm tra 3D")
+  const [customDxfDataset, setCustomDxfDataset] =
+    useState<AuditPatternDataset | null>(null);
+  const [customDxfSize, setCustomDxfSize] = useState<SizeCode>("M");
+  const [customDxfRoles, setCustomDxfRoles] = useState<
+    Record<string, Dxf3DPieceRole>
+  >({});
+  const [showFitHeatmap, setShowFitHeatmap] = useState<boolean>(false);
+  const [dxf3dError, setDxf3dError] = useState<string | null>(null);
 
   const threeRefs = useRef<{
     renderer: THREE.WebGLRenderer;
@@ -403,6 +427,64 @@ export function GarmentViewer3D({
     return { mannequin, garment };
   }, [isBomber, isJean, isKnitSet, isPolo, mannequinCategory, selectedFabric.stiffness, sizeEntry]);
 
+  // Build 1:1 draped 3D geometry whenever a customer .DXF is loaded into 3D viewer!
+  const customDxfPieces = useMemo(() => {
+    if (!customDxfDataset) return [];
+    return (
+      customDxfDataset.piecesBySize[customDxfSize] ??
+      customDxfDataset.piecesBySize[customDxfDataset.baseSize] ??
+      Object.values(customDxfDataset.piecesBySize)[0] ??
+      []
+    );
+  }, [customDxfDataset, customDxfSize]);
+
+  const customDxf3D = useMemo(() => {
+    if (!customDxfDataset || customDxfPieces.length === 0) return null;
+    const fitSize: SizeCode = ["S", "M", "L", "XL"].includes(customDxfSize)
+      ? customDxfSize
+      : sizeEntry.size;
+    return buildCustomDxfGarment3D(
+      customDxfPieces,
+      customDxfRoles,
+      mannequinCategory,
+      fitSize,
+      selectedFabric.color,
+      showFitHeatmap
+    );
+  }, [
+    customDxfDataset,
+    customDxfPieces,
+    customDxfRoles,
+    customDxfSize,
+    mannequinCategory,
+    selectedFabric.color,
+    showFitHeatmap,
+    sizeEntry.size,
+  ]);
+
+  const handleUploadDxfTo3D = async (file: File | null | undefined) => {
+    if (!file) return;
+    setDxf3dError(null);
+    try {
+      const text = await file.text();
+      const parsed = parseDxfPatternFile(text, file.name);
+      const basePieces = parsed.dataset.piecesBySize[parsed.dataset.baseSize] ?? [];
+      if (basePieces.length === 0) {
+        setDxf3dError("Không tìm thấy mảnh rập hợp lệ trong file .DXF này.");
+        return;
+      }
+      const initialRoles: Record<string, Dxf3DPieceRole> = {};
+      basePieces.forEach((pc, idx) => {
+        initialRoles[pc.pieceKey] = classifyDxfPieceRole(pc, idx);
+      });
+      setCustomDxfDataset(parsed.dataset);
+      setCustomDxfSize(parsed.dataset.baseSize);
+      setCustomDxfRoles(initialRoles);
+    } catch {
+      setDxf3dError("Lỗi đọc file .DXF. Vui lòng thử file AAMA/ASTM/AutoCAD DXF.");
+    }
+  };
+
   // Load real artist-sculpted CC0 MakeHuman GLB model for active category (cached in memory!)
   useEffect(() => {
     if (glbCacheRef.current[mannequinCategory]) return;
@@ -459,12 +541,18 @@ export function GarmentViewer3D({
     ctx.plinthMesh.geometry = mannequin.plinthGeometry;
 
     ctx.primaryMesh.geometry.dispose();
-    ctx.primaryMesh.geometry = garment.primaryGeometry;
+    ctx.primaryMesh.geometry = customDxf3D
+      ? new THREE.BufferGeometry()
+      : garment.primaryGeometry;
+    ctx.primaryMesh.visible = !customDxf3D;
 
     ctx.waistbandMesh.geometry.dispose();
-    ctx.waistbandMesh.geometry = garment.waistbandGeometry;
+    ctx.waistbandMesh.geometry = customDxf3D
+      ? new THREE.BufferGeometry()
+      : garment.waistbandGeometry;
+    ctx.waistbandMesh.visible = !customDxf3D;
 
-    // Clear & rebuild multi-color extra parts (Bomber Gold Stripes, Polo White/Black/Silver blocks)
+    // Clear & rebuild multi-color extra parts (OR customer uploaded DXF draped 3D panels!)
     while (ctx.extraPartsGroup.children.length > 0) {
       const child = ctx.extraPartsGroup.children[0] as THREE.Mesh;
       ctx.extraPartsGroup.remove(child);
@@ -475,7 +563,24 @@ export function GarmentViewer3D({
         child.material.dispose();
       }
     }
-    if (garment.extraParts) {
+    if (customDxf3D) {
+      for (const part of customDxf3D.parts) {
+        const mat = new THREE.MeshPhysicalMaterial({
+          color: new THREE.Color(part.color),
+          roughness: showFitHeatmap ? 0.55 : 0.78,
+          metalness: 0.02,
+          sheen: 0.35,
+          sheenRoughness: 0.7,
+          sheenColor: new THREE.Color("#FFFFFF"),
+          wireframe,
+          side: THREE.DoubleSide,
+        });
+        const mesh = new THREE.Mesh(part.geometry, mat);
+        mesh.castShadow = true;
+        mesh.receiveShadow = true;
+        ctx.extraPartsGroup.add(mesh);
+      }
+    } else if (garment.extraParts) {
       for (const ep of garment.extraParts) {
         const mat = new THREE.MeshPhysicalMaterial({
           color: new THREE.Color(ep.color),
@@ -495,10 +600,13 @@ export function GarmentViewer3D({
     }
 
     ctx.seamLines.geometry.dispose();
-    ctx.seamLines.geometry = garment.seamLinesGeometry;
+    ctx.seamLines.geometry = customDxf3D
+      ? new THREE.BufferGeometry()
+      : garment.seamLinesGeometry;
+    ctx.seamLines.visible = !customDxf3D && showSeams;
 
     ctx.hardwareMesh.geometry.dispose();
-    if (garment.hardwareGeometry) {
+    if (!customDxf3D && garment.hardwareGeometry) {
       ctx.hardwareMesh.geometry = garment.hardwareGeometry;
       ctx.hardwareMesh.visible = showSeams;
     } else {
@@ -508,12 +616,13 @@ export function GarmentViewer3D({
 
     // Center camera smoothly on full-body or upper-body garment (scales gracefully for Kids vs Adults!)
     const lm = mannequin.landmarks;
-    const targetY = isTopGarment
-      ? lm.yWaist + (lm.yCrown - lm.yWaist) * 0.2
-      : lm.yCrown * 0.52;
+    const targetY =
+      customDxf3D || !isTopGarment
+        ? lm.yCrown * 0.52
+        : lm.yWaist + (lm.yCrown - lm.yWaist) * 0.2;
     ctx.controls.target.set(0, targetY, 0);
     ctx.controls.update();
-  }, [drapeData, isTopGarment, loadedModelVersion, mannequinCategory, showSeams, wireframe]);
+  }, [customDxf3D, drapeData, isTopGarment, loadedModelVersion, mannequinCategory, showFitHeatmap, showSeams, wireframe]);
 
   useEffect(() => {
     const ctx = threeRefs.current;
@@ -593,13 +702,14 @@ export function GarmentViewer3D({
     hwMat.needsUpdate = true;
 
     ctx.mannequinGroup.visible = showMannequin;
-    ctx.seamLines.visible = showSeams;
+    ctx.seamLines.visible = !customDxf3D && showSeams;
     ctx.hardwareMesh.visible =
-      showSeams && Boolean(garment.hardwareGeometry);
+      !customDxf3D && showSeams && Boolean(garment.hardwareGeometry);
     ctx.controls.autoRotate = autoRotate;
     ctx.controls.autoRotateSpeed = 1.6;
   }, [
     autoRotate,
+    customDxf3D,
     drapeData,
     isBomber,
     isPolo,
@@ -663,6 +773,16 @@ export function GarmentViewer3D({
 
   return (
     <div className="relative flex h-full w-full flex-col overflow-hidden bg-[#F8FAFC] select-none">
+      <input
+        ref={dxf3dInputRef}
+        type="file"
+        accept=".dxf"
+        className="hidden"
+        onChange={(e) => {
+          void handleUploadDxfTo3D(e.target.files?.[0]);
+          e.target.value = "";
+        }}
+      />
       {/* Top 3D Simulation Toolbar */}
       <div className="z-20 flex flex-wrap items-center justify-between gap-2 border-b border-[#E2E8F0] bg-white px-3 py-2">
         {/* Left: Size Fit + Standard Mannequin Selector (from Excel!) */}
@@ -740,6 +860,21 @@ export function GarmentViewer3D({
         <div className="flex flex-wrap items-center gap-1">
           <button
             type="button"
+            onClick={() => dxf3dInputRef.current?.click()}
+            className={cn(
+              "inline-flex items-center gap-1 rounded-md border px-2 py-1 text-[11px] font-semibold transition-colors cursor-pointer",
+              customDxfDataset
+                ? "border-emerald-300 bg-emerald-50 text-emerald-800"
+                : "border-indigo-300 bg-indigo-50/80 text-[#4F46E5] hover:bg-indigo-100"
+            )}
+            title="Tải file rập .DXF của khách hàng lên mặc thử & kiểm tra form 3D trên ma-nơ-canh"
+          >
+            <Upload className="size-3" />
+            <span>{customDxfDataset ? "Đổi .DXF 3D" : "Nạp .DXF khách"}</span>
+          </button>
+
+          <button
+            type="button"
             onClick={() => setShowMannequin((v) => !v)}
             className={cn(
               "inline-flex items-center gap-1 rounded-md border px-2 py-1 text-[11px] font-medium transition-colors cursor-pointer",
@@ -813,8 +948,140 @@ export function GarmentViewer3D({
           className="h-full w-full cursor-grab active:cursor-grabbing"
         />
 
-        {/* Floating Fabric Swatch Picker (Top-Left) */}
-        <div className="absolute top-3 left-3 z-10 flex items-center gap-2 rounded-xl border border-[#E2E8F0] bg-white/92 px-3 py-2 shadow-xs backdrop-blur-xs">
+        {/* Floating Fabric Swatch Picker OR Uploaded Customer .DXF 3D Fit Inspector (Top-Left) */}
+        {customDxfDataset ? (
+          <div className="absolute top-3 left-3 z-10 w-80 max-w-[92%] max-h-[72%] flex flex-col rounded-xl border border-indigo-200 bg-white/95 shadow-lg backdrop-blur-xs overflow-hidden">
+            <div className="flex items-center justify-between gap-2 border-b border-slate-100 bg-indigo-50/70 px-3 py-2">
+              <div className="min-w-0">
+                <p className="truncate text-xs font-bold text-[#0F172A]">
+                  3D Fit Check: {customDxfDataset.sourceName}
+                </p>
+                <p className="text-[10px] text-slate-600">
+                  {customDxfPieces.length} mảnh ({customDxfDataset.detectedUnit}) •{" "}
+                  {customDxf3D?.summary.tightCount ? (
+                    <span className="font-bold text-rose-600">
+                      {customDxf3D.summary.tightCount} vùng căng/chật
+                    </span>
+                  ) : (
+                    <span className="font-semibold text-emerald-700">
+                      Độ dư TB:{" "}
+                      {customDxf3D?.summary.avgEaseCm !== null
+                        ? `${customDxf3D!.summary.avgEaseCm! >= 0 ? "+" : ""}${customDxf3D!.summary.avgEaseCm} cm`
+                        : "—"}
+                    </span>
+                  )}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setCustomDxfDataset(null);
+                  setShowFitHeatmap(false);
+                }}
+                className="rounded-md p-1 text-slate-500 hover:bg-white hover:text-rose-600 cursor-pointer"
+                title="Đóng rập DXF khách & quay về mẫu Studio"
+              >
+                <X className="size-4" />
+              </button>
+            </div>
+
+            <div className="flex items-center justify-between gap-2 border-b border-slate-100 px-3 py-1.5 text-[11px]">
+              <select
+                value={customDxfSize}
+                onChange={(e) => setCustomDxfSize(e.target.value)}
+                className="h-7 rounded border border-slate-200 bg-white px-2 font-mono text-[11px] font-bold"
+              >
+                {customDxfDataset.sizes.map((sz) => (
+                  <option key={sz} value={sz}>
+                    Size DXF: {sz}
+                  </option>
+                ))}
+              </select>
+
+              <button
+                type="button"
+                onClick={() => setShowFitHeatmap((v) => !v)}
+                className={cn(
+                  "inline-flex items-center gap-1 rounded-md border px-2 py-1 text-[10.5px] font-bold cursor-pointer",
+                  showFitHeatmap
+                    ? "border-rose-300 bg-rose-50 text-rose-700"
+                    : "border-slate-200 bg-slate-50 text-slate-700 hover:bg-indigo-50"
+                )}
+                title="Hiển thị bản đồ độ căng / rộng chuẩn CLO3D (Đỏ = Chật, Xanh lá = Vừa, Xanh dương = Rộng)"
+              >
+                <Activity className="size-3" />
+                {showFitHeatmap ? "Bản đồ Fit: BẬT" : "Bản đồ Fit (CLO3D)"}
+              </button>
+            </div>
+
+            {showFitHeatmap && (
+              <div className="flex items-center justify-around border-b border-slate-100 bg-slate-50 px-2 py-1 text-[9.5px] font-bold">
+                <span className="text-rose-600">● Chật / Căng</span>
+                <span className="text-emerald-600">● Vừa đẹp</span>
+                <span className="text-blue-600">● Rộng / Oversize</span>
+              </div>
+            )}
+
+            <div className="flex-1 overflow-y-auto divide-y divide-slate-100 px-3 py-1.5 text-[11px]">
+              {customDxfPieces.map((pc, idx) => {
+                const role =
+                  customDxfRoles[pc.pieceKey] ?? classifyDxfPieceRole(pc, idx);
+                const partInfo = customDxf3D?.parts.find(
+                  (p) => p.pieceKey === pc.pieceKey
+                );
+                return (
+                  <div
+                    key={pc.pieceKey}
+                    className="flex items-center justify-between gap-2 py-1.5"
+                  >
+                    <div className="min-w-0">
+                      <p className="truncate font-semibold text-[#0F172A]">
+                        {pc.name}
+                      </p>
+                      <p className="font-mono text-[10px] text-slate-500">
+                        {pc.widthCm}×{pc.heightCm}cm
+                        {partInfo && partInfo.easeCm !== null && (
+                          <span
+                            className={cn(
+                              "ml-1.5 font-bold",
+                              partInfo.fitStatus === "tight"
+                                ? "text-rose-600"
+                                : partInfo.fitStatus === "fitted"
+                                  ? "text-emerald-600"
+                                  : "text-blue-600"
+                            )}
+                          >
+                            ({partInfo.easeCm >= 0 ? "+" : ""}
+                            {partInfo.easeCm}cm)
+                          </span>
+                        )}
+                      </p>
+                    </div>
+                    <select
+                      value={role}
+                      onChange={(e) =>
+                        setCustomDxfRoles((prev) => ({
+                          ...prev,
+                          [pc.pieceKey]: e.target.value as Dxf3DPieceRole,
+                        }))
+                      }
+                      className="h-6 rounded border border-slate-200 bg-white px-1 text-[10px] font-medium text-slate-700"
+                    >
+                      {(Object.keys(DXF_3D_ROLE_LABELS) as Dxf3DPieceRole[]).map(
+                        (rKey) => (
+                          <option key={rKey} value={rKey}>
+                            {DXF_3D_ROLE_LABELS[rKey]}
+                          </option>
+                        )
+                      )}
+                    </select>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        ) : (
+          <div className="absolute top-3 left-3 z-10 flex items-center gap-2 rounded-xl border border-[#E2E8F0] bg-white/92 px-3 py-2 shadow-xs backdrop-blur-xs">
           <span className="text-[10px] font-semibold text-slate-500">
             {isJean
               ? "Vải Denim:"
@@ -855,6 +1122,20 @@ export function GarmentViewer3D({
             {selectedFabric.name}
           </span>
         </div>
+        )}
+
+        {dxf3dError && (
+          <div className="absolute top-16 left-3 z-20 flex items-center gap-2 rounded-lg border border-rose-200 bg-rose-50 px-3 py-1.5 text-xs text-rose-700 shadow-sm">
+            <span>{dxf3dError}</span>
+            <button
+              type="button"
+              onClick={() => setDxf3dError(null)}
+              className="text-rose-500 hover:text-rose-800 cursor-pointer"
+            >
+              <X className="size-3.5" />
+            </button>
+          </div>
+        )}
 
         {/* Floating Standard Mannequin Body Spec Card (Top-Right) */}
         <div className="pointer-events-none absolute top-3 right-3 z-10 hidden sm:block rounded-xl border border-[#E2E8F0] bg-white/92 px-3 py-2 text-[10px] text-slate-600 shadow-xs backdrop-blur-xs">

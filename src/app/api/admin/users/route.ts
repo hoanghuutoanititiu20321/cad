@@ -1,9 +1,11 @@
 import { NextResponse } from "next/server";
-import { and, desc, eq, gt, isNull, or } from "drizzle-orm";
+import { and, desc, eq, gt, gte, isNull, or } from "drizzle-orm";
 import { getDb, logUsage, schema } from "@/lib/db";
 import { generateId, hashPassword } from "@/lib/auth/crypto";
 import { resolveEffectivePlan, type PlanTier } from "@/lib/auth/plans";
 import { requireApiAdmin } from "@/lib/auth/session";
+
+export type SharingRiskLevel = "none" | "medium" | "high";
 
 export async function GET(request: Request) {
   const auth = await requireApiAdmin();
@@ -17,8 +19,10 @@ export async function GET(request: Request) {
 
   const db = await getDb();
   const now = new Date();
+  const sevenDaysAgo = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000);
+  const sevenDaysAheadMs = now.getTime() + 7 * 24 * 60 * 60 * 1000;
 
-  const [allUsers, activeSessions, allPatterns] = await Promise.all([
+  const [allUsers, activeSessions, recent7dSessions, allPatterns] = await Promise.all([
     db.select().from(schema.users).orderBy(desc(schema.users.createdAt)),
     db
       .select({ userId: schema.sessions.userId })
@@ -30,6 +34,14 @@ export async function GET(request: Request) {
         )
       ),
     db
+      .select({
+        userId: schema.sessions.userId,
+        ipAddress: schema.sessions.ipAddress,
+        revokedReason: schema.sessions.revokedReason,
+      })
+      .from(schema.sessions)
+      .where(gte(schema.sessions.createdAt, sevenDaysAgo)),
+    db
       .select({ userId: schema.savedPatterns.userId })
       .from(schema.savedPatterns),
   ]);
@@ -37,6 +49,23 @@ export async function GET(request: Request) {
   const sessionCounts = new Map<string, number>();
   for (const s of activeSessions) {
     sessionCounts.set(s.userId, (sessionCounts.get(s.userId) ?? 0) + 1);
+  }
+
+  const ipsByUser = new Map<string, Set<string>>();
+  const kickedByUser = new Map<string, number>();
+  for (const s of recent7dSessions) {
+    const ip = (s.ipAddress ?? "").trim();
+    if (ip && ip !== "127.0.0.1" && ip !== "::1") {
+      const set = ipsByUser.get(s.userId) ?? new Set<string>();
+      set.add(ip);
+      ipsByUser.set(s.userId, set);
+    }
+    if (
+      s.revokedReason === "NEW_DEVICE_LOGIN" ||
+      s.revokedReason === "DEVICE_LIMIT_REDUCED"
+    ) {
+      kickedByUser.set(s.userId, (kickedByUser.get(s.userId) ?? 0) + 1);
+    }
   }
 
   const patternCounts = new Map<string, number>();
@@ -50,6 +79,24 @@ export async function GET(request: Request) {
         u.plan,
         u.planExpiresAt
       );
+      const isExpiringSoon =
+        u.role !== "ADMIN" &&
+        (effectivePlan === "PRO" || effectivePlan === "STUDIO") &&
+        Boolean(u.planExpiresAt) &&
+        u.planExpiresAt!.getTime() > now.getTime() &&
+        u.planExpiresAt!.getTime() <= sevenDaysAheadMs;
+
+      const distinctIps7d = ipsByUser.get(u.id)?.size ?? 0;
+      const kickedCount7d = kickedByUser.get(u.id) ?? 0;
+      const sharingRisk: SharingRiskLevel =
+        u.role === "ADMIN"
+          ? "none"
+          : distinctIps7d >= 3 || kickedCount7d >= 3
+            ? "high"
+            : (distinctIps7d >= 2 && u.maxDevices <= 1) || kickedCount7d >= 1
+              ? "medium"
+              : "none";
+
       return {
         id: u.id,
         email: u.email,
@@ -59,11 +106,15 @@ export async function GET(request: Request) {
         rawPlan: u.plan,
         effectivePlan,
         isExpired,
+        isExpiringSoon,
         planExpiresAt: u.planExpiresAt ? u.planExpiresAt.toISOString() : null,
         maxDevices: u.maxDevices,
         isActive: u.isActive,
         adminNote: u.adminNote,
         activeSessions: sessionCounts.get(u.id) ?? 0,
+        distinctIps7d,
+        kickedCount7d,
+        sharingRisk,
         savedPatternsCount: patternCounts.get(u.id) ?? 0,
         createdAt: u.createdAt.toISOString(),
       };
@@ -76,6 +127,8 @@ export async function GET(request: Request) {
       if (filter === "PRO") return u.effectivePlan === "PRO";
       if (filter === "STUDIO") return u.effectivePlan === "STUDIO";
       if (filter === "FREE") return u.effectivePlan === "FREE" && u.role !== "ADMIN";
+      if (filter === "EXPIRING") return u.isExpiringSoon;
+      if (filter === "SUSPICIOUS") return u.sharingRisk !== "none";
       if (filter === "EXPIRED") return u.isExpired;
       if (filter === "LOCKED") return !u.isActive;
       return true;

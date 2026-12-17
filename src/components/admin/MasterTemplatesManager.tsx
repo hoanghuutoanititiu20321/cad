@@ -4,23 +4,29 @@ import React, { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import {
   CheckCircle2,
+  Crown,
   ExternalLink,
   Eye,
   EyeOff,
   FileSpreadsheet,
   FolderPlus,
+  ImagePlus,
   Layers,
   Loader2,
+  Pencil,
   Plus,
   Trash2,
   Upload,
+  X,
 } from "lucide-react";
 import {
   buildMasterPreviewPolys,
   buildMasterTemplateDraftFromUpload,
+  type MasterAccessTier,
   type MasterSpecAxis,
   type MasterSpecField,
   type MasterSpecScope,
+  type MasterTemplateRecord,
   type MasterTemplateSummary,
   type StoredMasterPiece,
 } from "@/lib/cad/masterTemplateEngine";
@@ -59,7 +65,40 @@ interface DraftState {
   specFields: MasterSpecField[];
   dxfPiecesBySize: Record<string, StoredMasterPiece[]>;
   specTableRows: ImportedSpecRow[] | null;
+  previewImageUrl: string | null;
+  accessTier: MasterAccessTier;
   isPublished: boolean;
+}
+
+/**
+ * Compress an uploaded product photo cleanly client-side (max 840px, JPEG 0.82 -> ~60-110 KB)
+ * so it displays sharply on `/templates` cards while keeping PostgreSQL storage lean.
+ */
+async function compressProductImageFile(file: File): Promise<string> {
+  const objectUrl = URL.createObjectURL(file);
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = () => reject(new Error("Không thể đọc file ảnh."));
+      el.src = objectUrl;
+    });
+    const maxDim = 840;
+    const scale = Math.min(1, maxDim / Math.max(img.width, img.height, 1));
+    const w = Math.max(1, Math.round(img.width * scale));
+    const h = Math.max(1, Math.round(img.height * scale));
+    const canvas = document.createElement("canvas");
+    canvas.width = w;
+    canvas.height = h;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) throw new Error("Trình duyệt không hỗ trợ xử lý ảnh.");
+    ctx.fillStyle = "#FFFFFF";
+    ctx.fillRect(0, 0, w, h);
+    ctx.drawImage(img, 0, 0, w, h);
+    return canvas.toDataURL("image/jpeg", 0.82);
+  } finally {
+    URL.revokeObjectURL(objectUrl);
+  }
 }
 
 interface MasterTemplatesManagerProps {
@@ -70,6 +109,8 @@ export function MasterTemplatesManager({ onToast }: MasterTemplatesManagerProps)
   const [list, setList] = useState<MasterTemplateSummary[]>([]);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [loadingEditId, setLoadingEditId] = useState<string | null>(null);
 
   const [rawDxfText, setRawDxfText] = useState<string>("");
   const [rawDxfName, setRawDxfName] = useState<string>("");
@@ -79,6 +120,8 @@ export function MasterTemplatesManager({ onToast }: MasterTemplatesManagerProps)
 
   const dxfRef = useRef<HTMLInputElement>(null);
   const specRef = useRef<HTMLInputElement>(null);
+  const photoRef = useRef<HTMLInputElement>(null);
+  const editorTopRef = useRef<HTMLDivElement>(null);
 
   const refreshList = useCallback(async () => {
     try {
@@ -127,14 +170,29 @@ export function MasterTemplatesManager({ onToast }: MasterTemplatesManagerProps)
       }
       setRawDxfText(text);
       setRawDxfName(file.name);
-      setDraft({
-        dxfFilename: file.name,
-        ...built,
-      });
-      onToast(
-        "ok",
-        `Đã đọc "${file.name}": ${baseCount} mảnh × ${built.sizes.length} size (${built.sizes.join(", ")}).`
-      );
+      if (editingId && draft) {
+        // Keep existing metadata & product photo while replacing DXF geometry
+        setDraft({
+          ...draft,
+          dxfFilename: file.name,
+          baseSize: built.baseSize,
+          sizes: built.sizes,
+          dxfPiecesBySize: built.dxfPiecesBySize,
+        });
+        onToast(
+          "ok",
+          `Đã thay hình học DXF "${file.name}" (${baseCount} mảnh × ${built.sizes.length} size) cho mẫu đang sửa.`
+        );
+      } else {
+        setDraft({
+          dxfFilename: file.name,
+          ...built,
+        });
+        onToast(
+          "ok",
+          `Đã đọc "${file.name}": ${baseCount} mảnh × ${built.sizes.length} size (${built.sizes.join(", ")}).`
+        );
+      }
     } catch (err) {
       onToast("err", err instanceof Error ? err.message : "Không thể đọc file DXF.");
     }
@@ -164,6 +222,38 @@ export function MasterTemplatesManager({ onToast }: MasterTemplatesManagerProps)
               }
             : { dxfFilename: rawDxfName, ...rebuilt }
         );
+      } else if (draft && activeSheet) {
+        // Re-map spec fields onto currently edited master template
+        const mapped: MasterSpecField[] = activeSheet.rows
+          .slice(0, 10)
+          .map((row, idx) => {
+            const baseVal =
+              row.valuesCm[draft.baseSize] ??
+              Object.values(row.valuesCm).find((v): v is number => typeof v === "number" && v > 2) ??
+              50;
+            return {
+              key: `spec_${idx + 1}_${Date.now()}`,
+              label: row.pomName,
+              shortLabel: row.pomName.slice(0, 14),
+              axis: /len|dai|outseam|inseam|armhole/i.test(row.pomName) ? "y" : "x",
+              scope: /sleeve|tay/i.test(row.pomName)
+                ? "sleeve"
+                : /collar|neck|rib|cuff/i.test(row.pomName)
+                  ? "trim"
+                  : "body",
+              defaultValue: Math.round(baseVal * 10) / 10,
+              min: Math.max(4, Math.round(baseVal * 6.5) / 10),
+              max: Math.round(baseVal * 14.5) / 10,
+              step: 0.5,
+              unit: "cm" as const,
+              specBySize: row.valuesCm,
+            };
+          });
+        setDraft({
+          ...draft,
+          specFields: mapped.length > 0 ? mapped : draft.specFields,
+          specTableRows: activeSheet.rows,
+        });
       }
       onToast(
         "ok",
@@ -171,6 +261,21 @@ export function MasterTemplatesManager({ onToast }: MasterTemplatesManagerProps)
       );
     } catch (err) {
       onToast("err", err instanceof Error ? err.message : "Không thể đọc file Excel.");
+    }
+  };
+
+  const handlePhotoFile = async (file: File | undefined) => {
+    if (!file) return;
+    if (!draft) {
+      onToast("err", "Hãy chọn file .DXF trước hoặc bấm Chỉnh sửa 1 mẫu rồi đính ảnh mẫu thật.");
+      return;
+    }
+    try {
+      const dataUrl = await compressProductImageFile(file);
+      setDraft({ ...draft, previewImageUrl: dataUrl });
+      onToast("ok", `Đã đính ảnh sản phẩm "${file.name}" (đã tối ưu dung lượng tự động).`);
+    } catch (err) {
+      onToast("err", err instanceof Error ? err.message : "Không thể tải ảnh mẫu.");
     }
   };
 
@@ -188,6 +293,43 @@ export function MasterTemplatesManager({ onToast }: MasterTemplatesManagerProps)
           }
         : null
     );
+  };
+
+  const handleStartEdit = async (item: MasterTemplateSummary) => {
+    setLoadingEditId(item.id);
+    try {
+      const res = await fetch(`/api/admin/master-templates/${item.id}`, {
+        cache: "no-store",
+      });
+      if (!res.ok) throw new Error("Không thể tải chi tiết mẫu để chỉnh sửa.");
+      const data = (await res.json()) as { template: MasterTemplateRecord };
+      const t = data.template;
+      setEditingId(t.id);
+      setRawDxfText("");
+      setRawDxfName("");
+      setWorkbook(null);
+      setDraft({
+        dxfFilename: `${t.code}.dxf (đã lưu)`,
+        code: t.code,
+        name: t.name,
+        englishName: t.englishName,
+        category: t.category,
+        description: t.description,
+        baseSize: t.baseSize,
+        sizes: t.sizes,
+        specFields: t.specFields,
+        dxfPiecesBySize: t.dxfPiecesBySize,
+        specTableRows: t.specTableRows,
+        previewImageUrl: t.previewImageUrl ?? null,
+        accessTier: t.accessTier ?? "PRO",
+        isPublished: t.isPublished,
+      });
+      editorTopRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+    } catch (err) {
+      onToast("err", err instanceof Error ? err.message : "Lỗi tải dữ liệu mẫu.");
+    } finally {
+      setLoadingEditId(null);
+    }
   };
 
   const updateSpecField = (idx: number, patch: Partial<MasterSpecField>) => {
@@ -225,12 +367,25 @@ export function MasterTemplatesManager({ onToast }: MasterTemplatesManagerProps)
     });
   };
 
+  const resetEditor = () => {
+    setEditingId(null);
+    setDraft(null);
+    setRawDxfText("");
+    setRawDxfName("");
+    setWorkbook(null);
+  };
+
   const handleSaveMaster = async () => {
     if (!draft) return;
     setSaving(true);
     try {
-      const res = await fetch("/api/admin/master-templates", {
-        method: "POST",
+      const url = editingId
+        ? `/api/admin/master-templates/${editingId}`
+        : "/api/admin/master-templates";
+      const method = editingId ? "PATCH" : "POST";
+
+      const res = await fetch(url, {
+        method,
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           code: draft.code,
@@ -243,6 +398,8 @@ export function MasterTemplatesManager({ onToast }: MasterTemplatesManagerProps)
           specFields: draft.specFields,
           dxfPiecesBySize: draft.dxfPiecesBySize,
           specTableRows: draft.specTableRows,
+          previewImageUrl: draft.previewImageUrl,
+          accessTier: draft.accessTier,
           isPublished: draft.isPublished,
         }),
       });
@@ -250,12 +407,11 @@ export function MasterTemplatesManager({ onToast }: MasterTemplatesManagerProps)
       if (!res.ok) throw new Error(data.error || "Lưu rập gốc thất bại.");
       onToast(
         "ok",
-        `Đã nạp thành công mẫu "${draft.name}" (${draft.code}) lên Kho Rập Gốc!`
+        editingId
+          ? `Đã cập nhật mẫu "${draft.name}" (${draft.code}) thành công!`
+          : `Đã nạp thành công mẫu "${draft.name}" (${draft.code}) lên Kho Rập Gốc!`
       );
-      setDraft(null);
-      setRawDxfText("");
-      setRawDxfName("");
-      setWorkbook(null);
+      resetEditor();
       await refreshList();
     } catch (err) {
       onToast("err", err instanceof Error ? err.message : "Lưu rập gốc thất bại.");
@@ -284,6 +440,25 @@ export function MasterTemplatesManager({ onToast }: MasterTemplatesManagerProps)
     }
   };
 
+  const handleToggleTier = async (item: MasterTemplateSummary) => {
+    const nextTier: MasterAccessTier = item.accessTier === "PRO" ? "FREE" : "PRO";
+    try {
+      const res = await fetch(`/api/admin/master-templates/${item.id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ accessTier: nextTier }),
+      });
+      if (!res.ok) throw new Error("Cập nhật quyền gói thất bại.");
+      onToast(
+        "ok",
+        `Đã chuyển mẫu "${item.name}" sang chế độ ${nextTier === "FREE" ? "Miễn phí (Free)" : "Chỉ Gói Pro"}.`
+      );
+      await refreshList();
+    } catch (err) {
+      onToast("err", err instanceof Error ? err.message : "Lỗi cập nhật.");
+    }
+  };
+
   const handleDelete = async (item: MasterTemplateSummary) => {
     if (!window.confirm(`Xóa vĩnh viễn rập gốc "${item.name}" (${item.code})?`)) return;
     try {
@@ -291,6 +466,7 @@ export function MasterTemplatesManager({ onToast }: MasterTemplatesManagerProps)
         method: "DELETE",
       });
       if (!res.ok) throw new Error("Xóa rập gốc thất bại.");
+      if (editingId === item.id) resetEditor();
       onToast("ok", `Đã xóa mẫu "${item.name}".`);
       await refreshList();
     } catch (err) {
@@ -303,7 +479,7 @@ export function MasterTemplatesManager({ onToast }: MasterTemplatesManagerProps)
     : [];
 
   return (
-    <div className="space-y-6">
+    <div ref={editorTopRef} className="space-y-6">
       <input
         ref={dxfRef}
         type="file"
@@ -324,20 +500,50 @@ export function MasterTemplatesManager({ onToast }: MasterTemplatesManagerProps)
           e.target.value = "";
         }}
       />
+      <input
+        ref={photoRef}
+        type="file"
+        accept="image/*"
+        className="hidden"
+        onChange={(e) => {
+          void handlePhotoFile(e.target.files?.[0]);
+          e.target.value = "";
+        }}
+      />
 
-      {/* Upload Portal Card */}
-      <div className="rounded-2xl border border-indigo-200/80 bg-white p-5 shadow-xs space-y-4">
+      {/* Upload & Direct Edit Portal Card */}
+      <div
+        className={cn(
+          "rounded-2xl border bg-white p-5 shadow-xs space-y-4",
+          editingId ? "border-amber-300 ring-2 ring-amber-100" : "border-indigo-200/80"
+        )}
+      >
         <div className="flex flex-wrap items-start justify-between gap-4 border-b border-slate-100 pb-4">
           <div className="space-y-1">
-            <div className="inline-flex items-center gap-1.5 rounded-full border border-indigo-200 bg-indigo-50 px-2.5 py-0.5 text-[11px] font-bold text-[#4F46E5]">
-              <FolderPlus className="size-3.5" />
-              CỔNG NẠP RẬP GỐC &amp; BẢNG THÔNG SỐ CHUẨN
+            <div className="flex items-center gap-2">
+              <div className="inline-flex items-center gap-1.5 rounded-full border border-indigo-200 bg-indigo-50 px-2.5 py-0.5 text-[11px] font-bold text-[#4F46E5]">
+                <FolderPlus className="size-3.5" />
+                {editingId
+                  ? "ĐANG CHỈNH SỬA MẪU RẬP GỐC"
+                  : "CỔNG NẠP RẬP GỐC & BẢNG THÔNG SỐ CHUẨN"}
+              </div>
+              {editingId && (
+                <button
+                  type="button"
+                  onClick={resetEditor}
+                  className="text-[11px] font-semibold text-slate-500 hover:text-rose-600 cursor-pointer"
+                >
+                  (Thoát sửa &amp; tạo mẫu mới)
+                </button>
+              )}
             </div>
             <h2 className="text-base font-bold text-[#0F172A]">
-              Nạp mẫu rập gốc (.DXF) từ Gerber / Optitex / Lectra lên Thư viện Studio
+              {editingId
+                ? `Chỉnh sửa trực tiếp: ${draft?.name ?? ""} (${draft?.code ?? ""})`
+                : "Nạp mẫu rập gốc (.DXF) + Ảnh sản phẩm thật + Bảng thông số"}
             </h2>
             <p className="text-xs text-slate-600 max-w-2xl">
-              Admin nạp file rập gốc <strong>.DXF</strong> (1 size hoặc full nhảy size) kèm tùy chọn bảng thông số <strong>.XLSX/.XLS</strong>. Sau khi xuất bản, khách hàng vào <strong>Thư viện mẫu</strong> hoặc <strong>Studio</strong> chọn mẫu, chỉnh thông số trực tiếp là tải ngay DXF / PLT / PDF 1:1.
+              Nạp file <strong>.DXF</strong> (1 size hoặc full nhảy size), đính kèm <strong>ảnh chụp sản phẩm mặc thật</strong> để hiển thị đẹp mắt trên thư viện, gắn nhãn <strong>Free / Pro</strong> và cấu hình thông số cho khách chỉnh trực tiếp.
             </p>
           </div>
 
@@ -348,7 +554,7 @@ export function MasterTemplatesManager({ onToast }: MasterTemplatesManagerProps)
               className="h-9 gap-1.5 text-xs font-semibold"
             >
               <Upload className="size-3.5" />
-              1. Chọn file rập gốc (.DXF)
+              {editingId ? "Thay file .DXF" : "1. Chọn file .DXF"}
             </Button>
             <Button
               variant="outline"
@@ -357,7 +563,18 @@ export function MasterTemplatesManager({ onToast }: MasterTemplatesManagerProps)
               className="h-9 gap-1.5 text-xs font-semibold border-emerald-300 bg-emerald-50/80 text-emerald-800 hover:bg-emerald-100/80"
             >
               <FileSpreadsheet className="size-3.5" />
-              2. Nạp bảng thông số (.XLSX)
+              2. Bảng thông số (.XLSX)
+            </Button>
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => photoRef.current?.click()}
+              disabled={!draft}
+              className="h-9 gap-1.5 text-xs font-semibold border-indigo-200 bg-indigo-50/60 text-[#4F46E5] hover:bg-indigo-100/70"
+              title="Đính ảnh chụp sản phẩm mặc thật hiển thị trên Thư viện mẫu"
+            >
+              <ImagePlus className="size-3.5" />
+              3. Ảnh mẫu thật
             </Button>
           </div>
         </div>
@@ -384,25 +601,65 @@ export function MasterTemplatesManager({ onToast }: MasterTemplatesManagerProps)
         {draft ? (
           <div className="space-y-5">
             <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
-              {/* Live DXF Preview */}
+              {/* Live DXF + Real Photo Preview */}
               <div className="lg:col-span-5 flex flex-col rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] overflow-hidden">
                 <div className="flex items-center justify-between border-b border-[#E2E8F0] bg-white px-3 py-2 text-xs">
                   <span className="font-bold text-[#0F172A] truncate">
-                    Xem trước: {draft.dxfFilename}
+                    {draft.dxfFilename}
                   </span>
                   <Badge variant="success" className="text-[10px]">
                     {draft.dxfPiecesBySize[draft.baseSize]?.length ?? 0} mảnh ×{" "}
                     {draft.sizes.length} size
                   </Badge>
                 </div>
-                <div className="h-60 p-3 bg-white cad-grid-bg">
-                  <MasterPatternPreviewSvg polys={draftPreviewPolys} />
-                </div>
+
+                {draft.previewImageUrl ? (
+                  <div className="grid grid-cols-2 h-60 divide-x divide-[#E2E8F0] bg-white">
+                    <div className="relative h-full w-full bg-slate-50 overflow-hidden">
+                      {/* eslint-disable-next-line @next/next/no-img-element */}
+                      <img
+                        src={draft.previewImageUrl}
+                        alt={draft.name}
+                        className="h-full w-full object-cover"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setDraft({ ...draft, previewImageUrl: null })}
+                        className="absolute top-2 right-2 rounded-full bg-slate-900/75 p-1 text-white hover:bg-rose-600 cursor-pointer"
+                        title="Xóa ảnh mẫu thật"
+                      >
+                        <X className="size-3" />
+                      </button>
+                      <span className="absolute bottom-1.5 left-1.5 rounded bg-slate-900/75 px-1.5 py-0.5 text-[9.5px] font-semibold text-white">
+                        Ảnh mẫu thật
+                      </span>
+                    </div>
+                    <div className="relative h-full w-full p-2 cad-grid-bg">
+                      <MasterPatternPreviewSvg polys={draftPreviewPolys} />
+                      <span className="absolute bottom-1.5 right-1.5 rounded bg-white/90 border border-slate-200 px-1.5 py-0.5 text-[9.5px] font-semibold text-[#4F46E5]">
+                        Nét rập DXF
+                      </span>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="relative h-60 p-3 bg-white cad-grid-bg">
+                    <MasterPatternPreviewSvg polys={draftPreviewPolys} />
+                    <button
+                      type="button"
+                      onClick={() => photoRef.current?.click()}
+                      className="absolute bottom-2.5 right-2.5 inline-flex items-center gap-1 rounded-lg border border-indigo-200 bg-white/95 px-2.5 py-1 text-[11px] font-semibold text-[#4F46E5] shadow-xs hover:bg-indigo-50 cursor-pointer"
+                    >
+                      <ImagePlus className="size-3.5" />
+                      Thêm ảnh sản phẩm mặc thật
+                    </button>
+                  </div>
+                )}
+
                 <div className="border-t border-[#E2E8F0] bg-slate-50 px-3 py-2 text-[11px] text-slate-600 flex flex-wrap items-center gap-1.5">
                   <span className="font-semibold">Size gốc: {draft.baseSize}</span>
                   <span>•</span>
                   <span className="truncate">
-                    Danh sách size: {draft.sizes.join(", ")}
+                    Size: {draft.sizes.join(", ")}
                   </span>
                 </div>
               </div>
@@ -458,16 +715,49 @@ export function MasterTemplatesManager({ onToast }: MasterTemplatesManagerProps)
                     className="w-full rounded-md border border-[#E2E8F0] bg-white px-2.5 py-2 text-xs focus:border-[#4F46E5] focus:outline-none"
                   />
                 </div>
-                <div className="sm:col-span-2 flex items-center gap-2 pt-1">
-                  <input
-                    id="mst-publish"
-                    type="checkbox"
-                    checked={draft.isPublished}
-                    onChange={(e) => setDraft({ ...draft, isPublished: e.target.checked })}
-                    className="size-4 accent-[#4F46E5]"
-                  />
-                  <label htmlFor="mst-publish" className="text-xs font-semibold text-slate-700">
-                    Công khai ngay trên Thư viện mẫu (/templates) &amp; Studio
+
+                {/* Access Tier: FREE vs PRO */}
+                <div className="space-y-1.5">
+                  <Label className="text-xs font-semibold">Quyền truy cập gói</Label>
+                  <div className="grid grid-cols-2 gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setDraft({ ...draft, accessTier: "PRO" })}
+                      className={cn(
+                        "flex items-center justify-center gap-1.5 rounded-lg border py-1.5 text-xs font-semibold cursor-pointer",
+                        draft.accessTier === "PRO"
+                          ? "border-[#4F46E5] bg-indigo-50 text-[#4F46E5]"
+                          : "border-slate-200 bg-white text-slate-600 hover:bg-slate-50"
+                      )}
+                    >
+                      <Crown className="size-3.5" />
+                      Chỉ Gói Pro
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setDraft({ ...draft, accessTier: "FREE" })}
+                      className={cn(
+                        "flex items-center justify-center gap-1.5 rounded-lg border py-1.5 text-xs font-semibold cursor-pointer",
+                        draft.accessTier === "FREE"
+                          ? "border-emerald-500 bg-emerald-50 text-emerald-700"
+                          : "border-slate-200 bg-white text-slate-600 hover:bg-slate-50"
+                      )}
+                    >
+                      <CheckCircle2 className="size-3.5" />
+                      Miễn phí (Free)
+                    </button>
+                  </div>
+                </div>
+
+                <div className="flex items-end pb-1.5">
+                  <label className="flex items-center gap-2 text-xs font-semibold text-slate-700 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={draft.isPublished}
+                      onChange={(e) => setDraft({ ...draft, isPublished: e.target.checked })}
+                      className="size-4 accent-[#4F46E5]"
+                    />
+                    Công khai trên Thư viện &amp; Studio
                   </label>
                 </div>
               </div>
@@ -477,7 +767,7 @@ export function MasterTemplatesManager({ onToast }: MasterTemplatesManagerProps)
             <div className="rounded-xl border border-[#E2E8F0] overflow-hidden">
               <div className="flex items-center justify-between border-b border-[#E2E8F0] bg-slate-50 px-3.5 py-2">
                 <span className="text-xs font-bold text-[#0F172A]">
-                  3. Bảng Thông số cho khách chỉnh trực tiếp ({draft.specFields.length} thanh trượt)
+                  Bảng Thông số cho khách chỉnh trực tiếp ({draft.specFields.length} thanh trượt)
                 </span>
                 <Button
                   variant="outline"
@@ -600,16 +890,8 @@ export function MasterTemplatesManager({ onToast }: MasterTemplatesManagerProps)
             </div>
 
             <div className="flex items-center justify-end gap-2">
-              <Button
-                variant="outline"
-                size="sm"
-                onClick={() => {
-                  setDraft(null);
-                  setRawDxfText("");
-                  setRawDxfName("");
-                }}
-              >
-                Hủy bản nháp
+              <Button variant="outline" size="sm" onClick={resetEditor}>
+                {editingId ? "Hủy chỉnh sửa" : "Hủy bản nháp"}
               </Button>
               <Button
                 size="sm"
@@ -622,7 +904,7 @@ export function MasterTemplatesManager({ onToast }: MasterTemplatesManagerProps)
                 ) : (
                   <CheckCircle2 className="size-3.5" />
                 )}
-                Lưu &amp; Xuất bản lên Kho Rập Gốc
+                {editingId ? "Lưu cập nhật mẫu rập gốc" : "Lưu & Xuất bản lên Kho Rập Gốc"}
               </Button>
             </div>
           </div>
@@ -630,7 +912,7 @@ export function MasterTemplatesManager({ onToast }: MasterTemplatesManagerProps)
           <div className="rounded-xl border border-dashed border-slate-300 bg-slate-50/70 px-6 py-8 text-center">
             <Layers className="mx-auto size-7 text-indigo-400" />
             <p className="mt-2 text-xs font-semibold text-slate-700">
-              Chọn file <span className="font-mono text-[#4F46E5]">.DXF</span> rập gốc (và tùy chọn file bảng thông số <span className="font-mono text-emerald-700">.XLSX</span>) để nạp mẫu mới vào thư viện FormCAD.
+              Chọn file <span className="font-mono text-[#4F46E5]">.DXF</span> rập gốc (kèm tùy chọn bảng thông số <span className="font-mono text-emerald-700">.XLSX</span> và ảnh chụp sản phẩm) để nạp mẫu mới, hoặc bấm <strong>Chỉnh sửa</strong> trên mẫu đã có bên dưới.
             </p>
             <p className="mt-1 text-[11px] text-slate-500">
               Hỗ trợ chuẩn Gerber AccuMark, Optitex, Lectra, Richpeace, AAMA/ASTM (1 size hoặc nhiều size 2XS–10XL).
@@ -661,17 +943,53 @@ export function MasterTemplatesManager({ onToast }: MasterTemplatesManagerProps)
             {list.map((item) => (
               <div
                 key={item.id}
-                className="flex flex-col overflow-hidden rounded-xl border border-[#E2E8F0] bg-white shadow-2xs"
+                className={cn(
+                  "flex flex-col overflow-hidden rounded-xl border bg-white shadow-2xs transition-all",
+                  editingId === item.id
+                    ? "border-amber-400 ring-2 ring-amber-100"
+                    : "border-[#E2E8F0]"
+                )}
               >
-                <div className="relative h-40 border-b border-[#E2E8F0] bg-white cad-grid-bg p-3">
-                  <MasterPatternPreviewSvg polys={item.previewPolys} />
-                  <div className="absolute top-2.5 left-2.5 flex items-center gap-1.5">
+                <div className="relative h-44 border-b border-[#E2E8F0] bg-white cad-grid-bg overflow-hidden">
+                  {item.previewImageUrl ? (
+                    <div className="grid grid-cols-2 h-full divide-x divide-slate-200/80">
+                      {/* eslint-disable-next-line @next/next/no-img-element */}
+                      <img
+                        src={item.previewImageUrl}
+                        alt={item.name}
+                        className="h-full w-full object-cover"
+                      />
+                      <div className="p-2.5 h-full w-full bg-white cad-grid-bg">
+                        <MasterPatternPreviewSvg polys={item.previewPolys} />
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="p-3 h-full w-full">
+                      <MasterPatternPreviewSvg polys={item.previewPolys} />
+                    </div>
+                  )}
+
+                  <div className="absolute top-2.5 left-2.5 flex flex-wrap items-center gap-1">
                     <Badge
                       variant={item.isPublished ? "success" : "secondary"}
                       className="text-[10px]"
                     >
-                      {item.isPublished ? "Đang công khai" : "Bản nháp"}
+                      {item.isPublished ? "Công khai" : "Nháp"}
                     </Badge>
+                    <button
+                      type="button"
+                      onClick={() => handleToggleTier(item)}
+                      className={cn(
+                        "inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 text-[10px] font-bold cursor-pointer border shadow-2xs",
+                        item.accessTier === "PRO"
+                          ? "border-indigo-300 bg-[#4F46E5] text-white"
+                          : "border-emerald-300 bg-emerald-600 text-white"
+                      )}
+                      title="Bấm để chuyển đổi giữa Miễn phí (Free) và Chỉ Gói Pro"
+                    >
+                      {item.accessTier === "PRO" && <Crown className="size-2.5" />}
+                      {item.accessTier === "PRO" ? "PRO" : "FREE"}
+                    </button>
                     <span className="rounded bg-slate-900/85 px-1.5 py-0.5 font-mono text-[10px] font-bold text-white">
                       {item.code}
                     </span>
@@ -697,18 +1015,34 @@ export function MasterTemplatesManager({ onToast }: MasterTemplatesManagerProps)
                         {item.sizes.length} size ({item.sizes[0]}–{item.sizes[item.sizes.length - 1]})
                       </span>
                       <span className="rounded bg-emerald-50 px-1.5 py-0.5 text-emerald-700">
-                        {item.specCount} thông số chỉnh
+                        {item.specCount} thông số
                       </span>
                     </div>
                   </div>
 
-                  <div className="flex items-center justify-between gap-1.5 border-t border-slate-100 pt-2.5">
-                    <Button asChild variant="outline" size="sm" className="h-7 px-2 text-[11px]">
-                      <Link href={`/studio?master=${item.id}`}>
-                        <ExternalLink className="size-3" />
-                        Mở Studio
-                      </Link>
-                    </Button>
+                  <div className="flex flex-wrap items-center justify-between gap-1.5 border-t border-slate-100 pt-2.5">
+                    <div className="flex items-center gap-1">
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        disabled={loadingEditId === item.id}
+                        onClick={() => handleStartEdit(item)}
+                        className="h-7 gap-1 px-2 text-[11px] border-indigo-200 text-[#4F46E5] hover:bg-indigo-50"
+                      >
+                        {loadingEditId === item.id ? (
+                          <Loader2 className="size-3 animate-spin" />
+                        ) : (
+                          <Pencil className="size-3" />
+                        )}
+                        Chỉnh sửa
+                      </Button>
+                      <Button asChild variant="outline" size="sm" className="h-7 px-2 text-[11px]">
+                        <Link href={`/studio?master=${item.id}`}>
+                          <ExternalLink className="size-3" />
+                          Studio
+                        </Link>
+                      </Button>
+                    </div>
                     <div className="flex items-center gap-1">
                       <Button
                         variant="outline"
@@ -727,7 +1061,6 @@ export function MasterTemplatesManager({ onToast }: MasterTemplatesManagerProps)
                         ) : (
                           <Eye className="size-3" />
                         )}
-                        {item.isPublished ? "Ẩn" : "Công khai"}
                       </Button>
                       <Button
                         variant="ghost"
@@ -736,7 +1069,7 @@ export function MasterTemplatesManager({ onToast }: MasterTemplatesManagerProps)
                         className="h-7 px-2 text-[11px] text-rose-600 hover:bg-rose-50 hover:text-rose-700"
                         title="Xóa rập gốc"
                       >
-                        <Trash2 className="size-3" />
+                        <Trash2 className="size-3.5" />
                       </Button>
                     </div>
                   </div>

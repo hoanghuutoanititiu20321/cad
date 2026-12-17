@@ -60,9 +60,9 @@ export function generateBaggyJeanGrading(
     overrides?.skirtLengthStepCm !== undefined
       ? overrides.skirtLengthStepCm
       : BAGGY_JEAN_GRADE_RULES.inseamStepCm;
-  // Synchronize Outseam grading with Inseam + Back Waist Rise jump (0.65 × backRiseStep)
+  // Synchronize Outseam grading with Inseam + Back Waist Rise jump (accounting for side-hip curve factor)
   // so Position 1 (Side Waist) & Position 2 (CB Waist) grade identically in Y across S-M-L-XL!
-  const outseamStep = roundCm(inseamStep + backRiseStep * 0.65, 2);
+  const outseamStep = roundCm(inseamStep + backRiseStep * 0.61, 2);
   const autoSmooth = overrides?.autoSmooth ?? true;
 
   // Fixed curved waistband bottom sew radius from Base Size for symmetric Gerber AccuMark grading

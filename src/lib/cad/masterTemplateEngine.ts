@@ -33,6 +33,7 @@ import type {
 export type MasterPieceZone = "body" | "sleeve" | "trim";
 export type MasterSpecAxis = "x" | "y" | "both";
 export type MasterSpecScope = "all" | "body" | "sleeve" | "trim";
+export type MasterAccessTier = "FREE" | "PRO";
 
 export interface StoredMasterPiece {
   pieceKey: string;
@@ -73,6 +74,8 @@ export interface MasterTemplateRecord {
   specFields: MasterSpecField[];
   dxfPiecesBySize: Record<SizeCode, StoredMasterPiece[]>;
   specTableRows: ImportedSpecRow[] | null;
+  previewImageUrl: string | null;
+  accessTier: MasterAccessTier;
   isPublished: boolean;
   createdAt?: string;
   updatedAt?: string;
@@ -89,6 +92,8 @@ export interface MasterTemplateSummary {
   sizes: SizeCode[];
   pieceCount: number;
   specCount: number;
+  previewImageUrl: string | null;
+  accessTier: MasterAccessTier;
   isPublished: boolean;
   previewPolys: Point2D[][];
   createdAt?: string;
@@ -314,6 +319,7 @@ export function buildMasterTemplateDraftFromUpload(
   }
 
   if (specFields.length === 0) {
+    const defaultBodyScope: MasterSpecScope = bodyPieces.length > 0 ? "body" : "all";
     const estWidthCm = roundCm(Math.max(20, (bodyBbox.width / 10) * 2), 1);
     const estLenCm = roundCm(Math.max(25, bodyBbox.height / 10), 1);
     specFields.push(
@@ -322,7 +328,7 @@ export function buildMasterTemplateDraftFromUpload(
         label: "Vòng rộng thân (Ngực / Eo / Mông)",
         shortLabel: "Rộng thân",
         axis: "x",
-        scope: "body",
+        scope: defaultBodyScope,
         defaultValue: estWidthCm,
         min: roundCm(estWidthCm * 0.68, 1),
         max: roundCm(estWidthCm * 1.4, 1),
@@ -334,7 +340,7 @@ export function buildMasterTemplateDraftFromUpload(
         label: "Dài thân thành phẩm (Length)",
         shortLabel: "Dài thân",
         axis: "y",
-        scope: "body",
+        scope: defaultBodyScope,
         defaultValue: estLenCm,
         min: roundCm(estLenCm * 0.7, 1),
         max: roundCm(estLenCm * 1.35, 1),
@@ -342,7 +348,7 @@ export function buildMasterTemplateDraftFromUpload(
         unit: "cm",
       }
     );
-    if (hasSleeve && sleeveBbox) {
+    if (hasSleeve && sleeveBbox && bodyPieces.length > 0) {
       const estSlvLen = roundCm(Math.max(15, sleeveBbox.height / 10), 1);
       const estSlvW = roundCm(Math.max(15, sleeveBbox.width / 10), 1);
       specFields.push(
@@ -392,6 +398,8 @@ export function buildMasterTemplateDraftFromUpload(
     specFields,
     dxfPiecesBySize,
     specTableRows: specSheet?.rows ?? null,
+    previewImageUrl: null,
+    accessTier: "PRO",
     isPublished: true,
   };
 }

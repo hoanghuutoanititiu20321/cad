@@ -31,6 +31,8 @@ export async function GET() {
         sizes: Array.isArray(r.sizes) ? r.sizes : [r.baseSize],
         pieceCount: baseList.length,
         specCount: Array.isArray(r.specFields) ? r.specFields.length : 0,
+        previewImageUrl: r.previewImageUrl ?? null,
+        accessTier: r.accessTier === "FREE" ? "FREE" : "PRO",
         isPublished: r.isPublished,
         previewPolys: buildMasterPreviewPolys(piecesBySize, r.baseSize),
         createdAt: r.createdAt.toISOString(),

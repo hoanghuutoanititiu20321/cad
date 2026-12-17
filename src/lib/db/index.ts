@@ -172,11 +172,16 @@ CREATE TABLE IF NOT EXISTS master_templates (
   spec_fields JSONB NOT NULL,
   dxf_pieces_by_size JSONB NOT NULL,
   spec_table_rows JSONB,
+  preview_image_url TEXT,
+  access_tier TEXT NOT NULL DEFAULT 'PRO',
   is_published BOOLEAN NOT NULL DEFAULT TRUE,
   created_by TEXT REFERENCES users(id) ON DELETE SET NULL,
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+
+ALTER TABLE master_templates ADD COLUMN IF NOT EXISTS preview_image_url TEXT;
+ALTER TABLE master_templates ADD COLUMN IF NOT EXISTS access_tier TEXT NOT NULL DEFAULT 'PRO';
 
 CREATE INDEX IF NOT EXISTS idx_master_templates_published ON master_templates (is_published);
 CREATE INDEX IF NOT EXISTS idx_master_templates_code ON master_templates (code);

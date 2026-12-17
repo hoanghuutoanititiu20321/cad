@@ -5,19 +5,22 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
   Activity,
+  AlertTriangle,
   ArrowLeft,
   BellRing,
   CheckCircle2,
   Clock,
+  Copy,
   Crown,
   Download,
   FolderPlus,
+  Globe,
   KeyRound,
   Laptop,
   Loader2,
   Lock,
   LogOut,
-  Plus,
+  MessageCircle,
   RefreshCw,
   Save,
   Search,
@@ -63,9 +66,45 @@ interface OverviewStats {
   freeCount: number;
   expiredPaidCount: number;
   expiringSoonCount: number;
+  suspiciousCount: number;
   pendingRequestsCount: number;
   activeSessionsCount: number;
   exports30dCount: number;
+}
+
+interface ExpiringSoonItem {
+  id: string;
+  fullName: string;
+  email: string;
+  phone: string | null;
+  plan: "PRO" | "STUDIO";
+  planExpiresAt: string;
+  daysLeft: number;
+}
+
+interface SuspiciousUserItem {
+  id: string;
+  fullName: string;
+  email: string;
+  phone: string | null;
+  effectivePlan: PlanTier;
+  maxDevices: number;
+  activeSessions: number;
+  distinctIps7d: number;
+  kickedCount7d: number;
+  sharingRisk: "medium" | "high";
+}
+
+interface UserSessionDetail {
+  id: string;
+  deviceLabel: string;
+  ipAddress: string;
+  createdAt: string;
+  lastActiveAt: string;
+  expiresAt: string;
+  revokedAt: string | null;
+  revokedReason: string | null;
+  isOnline: boolean;
 }
 
 interface RecentLogItem {
@@ -86,11 +125,15 @@ interface AdminUserItem {
   rawPlan: PlanTier;
   effectivePlan: PlanTier;
   isExpired: boolean;
+  isExpiringSoon: boolean;
   planExpiresAt: string | null;
   maxDevices: number;
   isActive: boolean;
   adminNote: string | null;
   activeSessions: number;
+  distinctIps7d: number;
+  kickedCount7d: number;
+  sharingRisk: "none" | "medium" | "high";
   savedPatternsCount: number;
   createdAt: string;
 }
@@ -126,7 +169,32 @@ const ACTION_LABELS: Record<string, string> = {
   UPGRADE_APPROVED: "Admin kích hoạt gói",
   ADMIN_CREATE_USER: "Admin tạo tài khoản",
   ADMIN_UPDATE_USER: "Admin cập nhật tài khoản",
+  ADMIN_REVOKE_DEVICE: "Admin đá 1 thiết bị",
 };
+
+const REVOKED_REASON_LABELS: Record<string, string> = {
+  NEW_DEVICE_LOGIN: "Bị đá do đăng nhập máy mới",
+  DEVICE_LIMIT_REDUCED: "Bị đá do giảm giới hạn thiết bị",
+  ADMIN_REVOKE: "Admin đăng xuất thủ công",
+  USER_LOGOUT: "Người dùng tự đăng xuất",
+};
+
+function formatZaloUrlFromPhone(phone: string | null | undefined): string | null {
+  if (!phone) return null;
+  const digits = phone.replace(/[^0-9]/g, "");
+  if (digits.length < 9) return null;
+  const normalized = digits.startsWith("84") ? `0${digits.slice(2)}` : digits;
+  return `https://zalo.me/${normalized}`;
+}
+
+function buildRenewalZaloText(
+  fullName: string,
+  planLabel: string,
+  planExpiresAt: string | null
+): string {
+  const expiryStr = planExpiresAt ? formatPlanExpiry(planExpiresAt) : "sắp tới";
+  return `Chào ${fullName}, tài khoản FormCAD (${planLabel}) của anh/chị trên formcad.vn sẽ hết hạn vào ngày ${expiryStr}. Nhắn lại Zalo này nếu anh/chị muốn gia hạn tiếp để dùng liền mạch không bị gián đoạn nhé!`;
+}
 
 export function AdminConsole() {
   const router = useRouter();
@@ -140,7 +208,20 @@ export function AdminConsole() {
 
   // Overview state
   const [stats, setStats] = useState<OverviewStats | null>(null);
+  const [expiringSoonList, setExpiringSoonList] = useState<ExpiringSoonItem[]>([]);
+  const [suspiciousList, setSuspiciousList] = useState<SuspiciousUserItem[]>([]);
   const [recentLogs, setRecentLogs] = useState<RecentLogItem[]>([]);
+
+  // Per-device session inspection modal state
+  const [sessionsModalTarget, setSessionsModalTarget] = useState<{
+    id: string;
+    fullName: string;
+    email: string;
+    maxDevices: number;
+  } | null>(null);
+  const [sessionsLoading, setSessionsLoading] = useState(false);
+  const [sessionsData, setSessionsData] = useState<UserSessionDetail[]>([]);
+  const [sessionsDistinctIps, setSessionsDistinctIps] = useState(0);
 
   // Users state
   const [usersList, setUsersList] = useState<AdminUserItem[]>([]);
@@ -204,9 +285,13 @@ export function AdminConsole() {
       if (ovRes.ok) {
         const d = (await ovRes.json()) as {
           stats: OverviewStats;
+          expiringSoonUsers?: ExpiringSoonItem[];
+          suspiciousUsers?: SuspiciousUserItem[];
           recentLogs: RecentLogItem[];
         };
         setStats(d.stats);
+        setExpiringSoonList(d.expiringSoonUsers ?? []);
+        setSuspiciousList(d.suspiciousUsers ?? []);
         setRecentLogs(d.recentLogs ?? []);
       }
       if (uRes.ok) {
@@ -250,9 +335,13 @@ export function AdminConsole() {
         if (ovRes.ok) {
           const d = (await ovRes.json()) as {
             stats: OverviewStats;
+            expiringSoonUsers?: ExpiringSoonItem[];
+            suspiciousUsers?: SuspiciousUserItem[];
             recentLogs: RecentLogItem[];
           };
           setStats(d.stats);
+          setExpiringSoonList(d.expiringSoonUsers ?? []);
+          setSuspiciousList(d.suspiciousUsers ?? []);
           setRecentLogs(d.recentLogs ?? []);
         }
         if (uRes.ok) {
@@ -337,7 +426,7 @@ export function AdminConsole() {
     await loadAll();
   };
 
-  const handleRevokeUserSessions = async (u: AdminUserItem) => {
+  const handleRevokeUserSessions = async (u: { id: string; email: string }) => {
     const res = await fetch(`/api/admin/users/${u.id}`, {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
@@ -346,6 +435,83 @@ export function AdminConsole() {
     if (res.ok) {
       showToast("ok", `Đã đăng xuất toàn bộ thiết bị của ${u.email}.`);
       await loadAll();
+      if (sessionsModalTarget?.id === u.id) {
+        await openSessionsModal(sessionsModalTarget);
+      }
+    }
+  };
+
+  const handleCopyRenewalMessage = async (
+    fullName: string,
+    plan: PlanTier,
+    planExpiresAt: string | null
+  ) => {
+    const label = PLAN_META[plan]?.name ?? plan;
+    const msg = buildRenewalZaloText(fullName, label, planExpiresAt);
+    try {
+      await navigator.clipboard.writeText(msg);
+      showToast("ok", `Đã copy tin nhắn nhắc gia hạn Zalo cho ${fullName}!`);
+    } catch {
+      showToast("err", "Trình duyệt chặn copy tự động, hãy thử lại.");
+    }
+  };
+
+  const handleQuickExtendById = async (
+    target: { id: string; fullName: string },
+    days: number,
+    plan: "PRO" | "STUDIO"
+  ) => {
+    const res = await fetch(`/api/admin/users/${target.id}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ plan, addDays: days }),
+    });
+    if (res.ok) {
+      showToast("ok", `Đã gia hạn +${days} ngày gói ${plan} cho ${target.fullName}!`);
+      await loadAll();
+    } else {
+      const d = (await res.json().catch(() => ({}))) as { error?: string };
+      showToast("err", d.error ?? "Gia hạn thất bại.");
+    }
+  };
+
+  const openSessionsModal = async (target: {
+    id: string;
+    fullName: string;
+    email: string;
+    maxDevices: number;
+  }) => {
+    setSessionsModalTarget(target);
+    setSessionsLoading(true);
+    try {
+      const res = await fetch(`/api/admin/users/${target.id}/sessions`, {
+        cache: "no-store",
+      });
+      if (!res.ok) throw new Error("Không thể tải danh sách thiết bị.");
+      const data = (await res.json()) as {
+        distinctIps: number;
+        sessions: UserSessionDetail[];
+      };
+      setSessionsDistinctIps(data.distinctIps ?? 0);
+      setSessionsData(data.sessions ?? []);
+    } catch (err) {
+      showToast("err", err instanceof Error ? err.message : "Lỗi tải phiên đăng nhập.");
+    } finally {
+      setSessionsLoading(false);
+    }
+  };
+
+  const handleKickSingleSession = async (sessionId: string) => {
+    if (!sessionsModalTarget) return;
+    const res = await fetch(
+      `/api/admin/users/${sessionsModalTarget.id}/sessions?sessionId=${encodeURIComponent(sessionId)}`,
+      { method: "DELETE" }
+    );
+    if (res.ok) {
+      showToast("ok", "Đã đăng xuất thiết bị khỏi hệ thống.");
+      await Promise.all([openSessionsModal(sessionsModalTarget), loadAll()]);
+    } else {
+      showToast("err", "Đăng xuất thiết bị thất bại.");
     }
   };
 
@@ -639,9 +805,204 @@ export function AdminConsole() {
                 </p>
                 <p className="mt-1 text-[11px] text-slate-500">
                   Phiên đang online: <strong>{stats.activeSessionsCount}</strong>
+                  {stats.suspiciousCount > 0 && (
+                    <>
+                      {" "}•{" "}
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setUserFilter("SUSPICIOUS");
+                          setTab("users");
+                        }}
+                        className="font-bold text-rose-600 underline cursor-pointer"
+                      >
+                        {stats.suspiciousCount} nghi share
+                      </button>
+                    </>
+                  )}
                 </p>
               </div>
             </div>
+
+            {/* Actionable Radars: Expiring Soon (<=7d) & Anti-Sharing Alerts */}
+            {(expiringSoonList.length > 0 || suspiciousList.length > 0) && (
+              <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+                {/* Radar 1: Expiring Soon <= 7 days */}
+                <div className="rounded-2xl border border-amber-200 bg-white p-4 shadow-2xs space-y-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <h2 className="flex items-center gap-1.5 text-sm font-bold text-amber-900">
+                      <Clock className="size-4 text-amber-600" />
+                      Radar sắp hết hạn (≤ 7 ngày)
+                      <Badge className="bg-amber-100 text-amber-800 border border-amber-300 text-[10px]">
+                        {expiringSoonList.length}
+                      </Badge>
+                    </h2>
+                    {expiringSoonList.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setUserFilter("EXPIRING");
+                          setTab("users");
+                        }}
+                        className="text-[11px] font-semibold text-[#4F46E5] hover:underline cursor-pointer"
+                      >
+                        Xem tất cả →
+                      </button>
+                    )}
+                  </div>
+
+                  {expiringSoonList.length === 0 ? (
+                    <p className="py-4 text-center text-xs text-slate-400">
+                      Không có tài khoản Pro/Studio nào sắp hết hạn trong 7 ngày tới.
+                    </p>
+                  ) : (
+                    <div className="divide-y divide-slate-100">
+                      {expiringSoonList.slice(0, 6).map((item) => {
+                        const zaloUrl = formatZaloUrlFromPhone(item.phone);
+                        return (
+                          <div
+                            key={item.id}
+                            className="flex flex-wrap items-center justify-between gap-2 py-2.5 text-xs"
+                          >
+                            <div className="min-w-0">
+                              <div className="flex items-center gap-1.5">
+                                <span className="font-bold text-[#0F172A] truncate">
+                                  {item.fullName}
+                                </span>
+                                <span className="rounded border border-amber-300 bg-amber-50 px-1.5 py-0.5 font-mono text-[10px] font-bold text-amber-800">
+                                  Còn {item.daysLeft}d
+                                </span>
+                              </div>
+                              <p className="text-[11px] text-slate-500">
+                                {item.plan} • Hạn {formatPlanExpiry(item.planExpiresAt)}
+                                {item.phone ? ` • ${item.phone}` : ""}
+                              </p>
+                            </div>
+                            <div className="flex items-center gap-1 shrink-0">
+                              <Button
+                                variant="outline"
+                                size="sm"
+                                className="h-7 gap-1 px-2 text-[11px]"
+                                onClick={() =>
+                                  handleCopyRenewalMessage(
+                                    item.fullName,
+                                    item.plan,
+                                    item.planExpiresAt
+                                  )
+                                }
+                                title="Copy tin nhắn nhắc gia hạn gửi Zalo"
+                              >
+                                <Copy className="size-3 text-[#4F46E5]" />
+                                Copy nhắc
+                              </Button>
+                              {zaloUrl && (
+                                <Button
+                                  asChild
+                                  variant="outline"
+                                  size="sm"
+                                  className="h-7 gap-1 px-2 text-[11px] border-sky-200 bg-sky-50/70 text-sky-700 hover:bg-sky-100"
+                                >
+                                  <a href={zaloUrl} target="_blank" rel="noreferrer">
+                                    <MessageCircle className="size-3" />
+                                    Zalo
+                                  </a>
+                                </Button>
+                              )}
+                              <Button
+                                size="sm"
+                                className="h-7 px-2 text-[11px]"
+                                onClick={() =>
+                                  handleQuickExtendById(item, 30, item.plan)
+                                }
+                              >
+                                +30d
+                              </Button>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+
+                {/* Radar 2: Anti-Sharing Risk Monitor */}
+                <div className="rounded-2xl border border-rose-200 bg-white p-4 shadow-2xs space-y-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <h2 className="flex items-center gap-1.5 text-sm font-bold text-rose-900">
+                      <AlertTriangle className="size-4 text-rose-600" />
+                      Cảnh báo nghi share tài khoản (7 ngày)
+                      <Badge className="bg-rose-100 text-rose-800 border border-rose-300 text-[10px]">
+                        {suspiciousList.length}
+                      </Badge>
+                    </h2>
+                    {suspiciousList.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setUserFilter("SUSPICIOUS");
+                          setTab("users");
+                        }}
+                        className="text-[11px] font-semibold text-rose-700 hover:underline cursor-pointer"
+                      >
+                        Lọc danh sách →
+                      </button>
+                    )}
+                  </div>
+
+                  {suspiciousList.length === 0 ? (
+                    <p className="py-4 text-center text-xs text-emerald-700">
+                      Tuyệt vời! Chưa phát hiện tài khoản nào bất thường về IP hoặc đá thiết bị trong 7 ngày qua.
+                    </p>
+                  ) : (
+                    <div className="divide-y divide-slate-100">
+                      {suspiciousList.slice(0, 6).map((item) => (
+                        <div
+                          key={item.id}
+                          className="flex flex-wrap items-center justify-between gap-2 py-2.5 text-xs"
+                        >
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-1.5">
+                              <span className="font-bold text-[#0F172A] truncate">
+                                {item.fullName}
+                              </span>
+                              <span
+                                className={cn(
+                                  "rounded border px-1.5 py-0.5 text-[10px] font-bold",
+                                  item.sharingRisk === "high"
+                                    ? "border-rose-300 bg-rose-50 text-rose-700"
+                                    : "border-amber-300 bg-amber-50 text-amber-800"
+                                )}
+                              >
+                                {item.sharingRisk === "high" ? "Nguy cơ cao" : "Theo dõi"}
+                              </span>
+                            </div>
+                            <p className="font-mono text-[11px] text-slate-500">
+                              {item.distinctIps7d} IP khác nhau • {item.kickedCount7d} lần đá máy • {item.activeSessions}/{item.maxDevices} online
+                            </p>
+                          </div>
+                          <Button
+                            variant="outline"
+                            size="sm"
+                            className="h-7 gap-1 px-2 text-[11px] border-rose-200 text-rose-700 hover:bg-rose-50 shrink-0"
+                            onClick={() =>
+                              openSessionsModal({
+                                id: item.id,
+                                fullName: item.fullName,
+                                email: item.email,
+                                maxDevices: item.maxDevices,
+                              })
+                            }
+                          >
+                            <Laptop className="size-3" />
+                            Xem IP &amp; Đá máy
+                          </Button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
 
             {/* Recent Usage Logs */}
             <div className="rounded-2xl border border-[#E2E8F0] bg-white p-5 shadow-2xs">
@@ -853,6 +1214,8 @@ export function AdminConsole() {
                   { id: "ALL", label: "Tất cả" },
                   { id: "PRO", label: "Pro" },
                   { id: "STUDIO", label: "Studio" },
+                  { id: "EXPIRING", label: "Sắp hết hạn ≤7d" },
+                  { id: "SUSPICIOUS", label: "Nghi share" },
                   { id: "FREE", label: "Cơ bản" },
                   { id: "EXPIRED", label: "Hết hạn" },
                   { id: "LOCKED", label: "Đang khóa" },
@@ -889,13 +1252,19 @@ export function AdminConsole() {
                   {usersList.map((u) => {
                     const meta = PLAN_META[u.effectivePlan];
                     const daysLeft = getDaysRemaining(u.planExpiresAt);
+                    const zaloUrl = formatZaloUrlFromPhone(u.phone);
+                    const targetPlan: "PRO" | "STUDIO" =
+                      u.effectivePlan === "STUDIO" ? "STUDIO" : "PRO";
                     return (
                       <tr
                         key={u.id}
-                        className={cn(!u.isActive && "bg-rose-50/40 opacity-80")}
+                        className={cn(
+                          !u.isActive && "bg-rose-50/40 opacity-80",
+                          u.isActive && u.sharingRisk === "high" && "bg-rose-50/25"
+                        )}
                       >
                         <td className="py-3 pr-3">
-                          <div className="flex items-center gap-1.5">
+                          <div className="flex flex-wrap items-center gap-1.5">
                             <span className="font-bold text-[#0F172A]">
                               {u.fullName}
                             </span>
@@ -911,6 +1280,29 @@ export function AdminConsole() {
                               >
                                 Đã khóa
                               </Badge>
+                            )}
+                            {u.sharingRisk !== "none" && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  openSessionsModal({
+                                    id: u.id,
+                                    fullName: u.fullName,
+                                    email: u.email,
+                                    maxDevices: u.maxDevices,
+                                  })
+                                }
+                                className={cn(
+                                  "inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-[9.5px] font-bold cursor-pointer",
+                                  u.sharingRisk === "high"
+                                    ? "border-rose-300 bg-rose-50 text-rose-700"
+                                    : "border-amber-300 bg-amber-50 text-amber-800"
+                                )}
+                                title="Bấm xem chi tiết các IP & thiết bị đăng nhập"
+                              >
+                                <AlertTriangle className="size-2.5" />
+                                {u.sharingRisk === "high" ? "Nghi share cao" : "Cảnh báo share"} ({u.distinctIps7d} IP / {u.kickedCount7d} đá)
+                              </button>
                             )}
                           </div>
                           <p className="text-[11px] text-slate-500">{u.email}</p>
@@ -936,6 +1328,11 @@ export function AdminConsole() {
                                 (Hết hạn)
                               </span>
                             )}
+                            {u.isExpiringSoon && (
+                              <span className="rounded border border-amber-300 bg-amber-50 px-1 py-0.5 text-[9.5px] font-bold text-amber-800">
+                                Sắp hết hạn
+                              </span>
+                            )}
                           </div>
                           <p className="mt-1 flex items-center gap-1 text-[11px] text-slate-600">
                             <Clock className="size-3 text-slate-400" />
@@ -947,7 +1344,12 @@ export function AdminConsole() {
                             {daysLeft !== null &&
                               daysLeft > 0 &&
                               u.effectivePlan !== "FREE" && (
-                                <span className="font-mono text-[10px] text-[#4F46E5]">
+                                <span
+                                  className={cn(
+                                    "font-mono text-[10px] font-bold",
+                                    daysLeft <= 7 ? "text-amber-700" : "text-[#4F46E5]"
+                                  )}
+                                >
                                   ({daysLeft}d)
                                 </span>
                               )}
@@ -955,30 +1357,81 @@ export function AdminConsole() {
                         </td>
 
                         <td className="py-3 pr-3 font-mono text-[11px] text-slate-600">
-                          <div className="flex items-center gap-1">
-                            <Laptop className="size-3 text-slate-400" />
+                          <button
+                            type="button"
+                            onClick={() =>
+                              openSessionsModal({
+                                id: u.id,
+                                fullName: u.fullName,
+                                email: u.email,
+                                maxDevices: u.maxDevices,
+                              })
+                            }
+                            className="inline-flex items-center gap-1 rounded border border-slate-200 bg-slate-50 px-1.5 py-0.5 text-[11px] font-semibold text-slate-700 hover:border-indigo-300 hover:bg-indigo-50 hover:text-[#4F46E5] cursor-pointer"
+                            title="Xem chi tiết thiết bị, địa chỉ IP và đá từng máy"
+                          >
+                            <Laptop className="size-3" />
                             {u.activeSessions}/{u.maxDevices} máy
-                          </div>
-                          <div className="text-slate-400">
+                          </button>
+                          <div className="mt-1 text-slate-400">
                             {u.savedPatternsCount} rập Cloud
                           </div>
                         </td>
 
-                        <td className="py-3 pr-3 max-w-[200px] truncate text-[11px] text-slate-600">
+                        <td className="py-3 pr-3 max-w-[190px] truncate text-[11px] text-slate-600">
                           {u.adminNote || "—"}
                         </td>
 
                         <td className="py-3 text-right">
-                          <div className="inline-flex items-center gap-1.5">
+                          <div className="inline-flex flex-wrap items-center justify-end gap-1">
+                            {zaloUrl && (
+                              <Button
+                                asChild
+                                variant="outline"
+                                size="sm"
+                                className="h-7 px-2 text-[11px] border-sky-200 bg-sky-50/70 text-sky-700 hover:bg-sky-100"
+                                title={`Mở Zalo khách (${u.phone})`}
+                              >
+                                <a href={zaloUrl} target="_blank" rel="noreferrer">
+                                  <MessageCircle className="size-3" />
+                                  Zalo
+                                </a>
+                              </Button>
+                            )}
+                            {u.role !== "ADMIN" && (
+                              <Button
+                                variant="outline"
+                                size="sm"
+                                className="h-7 px-2 text-[11px]"
+                                onClick={() =>
+                                  handleCopyRenewalMessage(
+                                    u.fullName,
+                                    u.effectivePlan,
+                                    u.planExpiresAt
+                                  )
+                                }
+                                title="Copy tin nhắn nhắc gia hạn Zalo 1 chạm"
+                              >
+                                <Copy className="size-3 text-[#4F46E5]" />
+                              </Button>
+                            )}
                             <Button
                               variant="outline"
                               size="sm"
                               className="h-7 px-2 text-[11px] border-indigo-200 text-[#4F46E5] hover:bg-indigo-50"
-                              onClick={() => handleQuickExtend(u, 30, "PRO")}
-                              title="Cộng nhanh 30 ngày gói Pro"
+                              onClick={() => handleQuickExtend(u, 30, targetPlan)}
+                              title={`Cộng nhanh +30 ngày gói ${targetPlan}`}
                             >
-                              <Plus className="size-3" />
-                              30d Pro
+                              +30d
+                            </Button>
+                            <Button
+                              variant="outline"
+                              size="sm"
+                              className="h-7 px-2 text-[11px] border-indigo-200 text-[#4F46E5] hover:bg-indigo-50"
+                              onClick={() => handleQuickExtend(u, 90, targetPlan)}
+                              title={`Cộng nhanh +90 ngày gói ${targetPlan}`}
+                            >
+                              +90d
                             </Button>
                             <Button
                               variant="outline"
@@ -987,19 +1440,8 @@ export function AdminConsole() {
                               onClick={() => openEditModal(u)}
                             >
                               <Sliders className="size-3" />
-                              Chỉnh sửa
+                              Sửa
                             </Button>
-                            {u.activeSessions > 0 && (
-                              <Button
-                                variant="outline"
-                                size="sm"
-                                className="h-7 px-2 text-[11px] text-amber-700"
-                                onClick={() => handleRevokeUserSessions(u)}
-                                title="Đăng xuất toàn bộ thiết bị của tài khoản này"
-                              >
-                                <LogOut className="size-3" />
-                              </Button>
-                            )}
                           </div>
                         </td>
                       </tr>
@@ -1448,6 +1890,123 @@ export function AdminConsole() {
                   </Button>
                 </div>
               </form>
+            </>
+          )}
+        </DialogContent>
+      </Dialog>
+
+      {/* MODAL 3: PER-DEVICE SESSION INSPECTOR & ANTI-SHARING KICK */}
+      <Dialog
+        open={Boolean(sessionsModalTarget)}
+        onOpenChange={(v) => {
+          if (!v) setSessionsModalTarget(null);
+        }}
+      >
+        <DialogContent className="max-w-2xl">
+          {sessionsModalTarget && (
+            <>
+              <DialogHeader>
+                <DialogTitle className="flex items-center gap-2 text-base font-bold">
+                  <Laptop className="size-4.5 text-[#4F46E5]" />
+                  Thiết bị &amp; Phiên đăng nhập: {sessionsModalTarget.fullName}
+                </DialogTitle>
+                <DialogDescription className="text-xs">
+                  {sessionsModalTarget.email} • Giới hạn hiện tại:{" "}
+                  <strong>{sessionsModalTarget.maxDevices} thiết bị</strong> •{" "}
+                  <strong>{sessionsDistinctIps} địa chỉ IP</strong> trong 14 ngày gần nhất
+                </DialogDescription>
+              </DialogHeader>
+
+              <div className="max-h-[420px] overflow-y-auto space-y-2 py-1">
+                {sessionsLoading ? (
+                  <div className="flex items-center justify-center py-10 text-xs text-slate-500">
+                    <Loader2 className="mr-2 size-4 animate-spin" />
+                    Đang tải danh sách thiết bị...
+                  </div>
+                ) : sessionsData.length === 0 ? (
+                  <p className="py-8 text-center text-xs text-slate-400">
+                    Chưa có phiên đăng nhập nào trong 14 ngày gần nhất.
+                  </p>
+                ) : (
+                  sessionsData.map((s) => (
+                    <div
+                      key={s.id}
+                      className={cn(
+                        "flex flex-wrap items-center justify-between gap-2 rounded-xl border px-3.5 py-2.5 text-xs",
+                        s.isOnline
+                          ? "border-emerald-200 bg-emerald-50/40"
+                          : "border-slate-200 bg-slate-50/60 opacity-80"
+                      )}
+                    >
+                      <div className="space-y-0.5 min-w-0">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="font-bold text-[#0F172A]">
+                            {s.deviceLabel}
+                          </span>
+                          {s.isOnline ? (
+                            <span className="rounded bg-emerald-600 px-1.5 py-0.5 text-[9.5px] font-bold text-white">
+                              Đang online
+                            </span>
+                          ) : (
+                            <span className="rounded bg-slate-200 px-1.5 py-0.5 text-[9.5px] font-semibold text-slate-600">
+                              {s.revokedReason
+                                ? REVOKED_REASON_LABELS[s.revokedReason] ?? s.revokedReason
+                                : "Hết hạn"}
+                            </span>
+                          )}
+                        </div>
+                        <div className="flex flex-wrap items-center gap-3 font-mono text-[11px] text-slate-500">
+                          <span className="inline-flex items-center gap-1 text-slate-700 font-semibold">
+                            <Globe className="size-3 text-[#4F46E5]" />
+                            IP: {s.ipAddress}
+                          </span>
+                          <span>
+                            Online cuối:{" "}
+                            {new Date(s.lastActiveAt).toLocaleString("vi-VN")}
+                          </span>
+                        </div>
+                      </div>
+
+                      {s.isOnline && (
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          className="h-7 gap-1 px-2.5 text-[11px] border-rose-200 text-rose-700 hover:bg-rose-50 shrink-0"
+                          onClick={() => handleKickSingleSession(s.id)}
+                        >
+                          <LogOut className="size-3" />
+                          Đá máy này
+                        </Button>
+                      )}
+                    </div>
+                  ))
+                )}
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-3">
+                <Button
+                  variant="outline"
+                  size="sm"
+                  className="h-8 gap-1 text-xs border-rose-200 text-rose-700 hover:bg-rose-50"
+                  onClick={() =>
+                    handleRevokeUserSessions({
+                      id: sessionsModalTarget.id,
+                      email: sessionsModalTarget.email,
+                    })
+                  }
+                >
+                  <LogOut className="size-3.5" />
+                  Đăng xuất toàn bộ thiết bị
+                </Button>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  className="h-8 text-xs"
+                  onClick={() => setSessionsModalTarget(null)}
+                >
+                  Đóng
+                </Button>
+              </div>
             </>
           )}
         </DialogContent>

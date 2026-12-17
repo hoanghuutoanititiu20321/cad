@@ -11,6 +11,7 @@ import {
 export type UserRole = "USER" | "ADMIN";
 export type PlanTier = "FREE" | "PRO" | "STUDIO";
 export type UpgradeRequestStatus = "PENDING" | "APPROVED" | "REJECTED";
+export type MasterAccessTier = "FREE" | "PRO";
 
 export const users = pgTable(
   "users",
@@ -166,6 +167,8 @@ export const masterTemplates = pgTable(
       .$type<Record<string, unknown[]>>()
       .notNull(),
     specTableRows: jsonb("spec_table_rows").$type<Record<string, unknown>[] | null>(),
+    previewImageUrl: text("preview_image_url"),
+    accessTier: text("access_tier").$type<MasterAccessTier>().notNull().default("PRO"),
     isPublished: boolean("is_published").notNull().default(true),
     createdBy: text("created_by").references(() => users.id, {
       onDelete: "set null",

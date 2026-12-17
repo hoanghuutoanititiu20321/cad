@@ -240,6 +240,13 @@ export function CadStudio({
       const res = await fetch(`/api/master-templates/${masterId}`, {
         cache: "no-store",
       });
+      if (res.status === 403) {
+        const d = (await res.json().catch(() => ({}))) as { code?: string };
+        if (d.code === "PRO_REQUIRED") {
+          openUpgradeModal("Mẫu rập gốc chuẩn thuộc Gói Pro");
+        }
+        return;
+      }
       if (!res.ok) return;
       const data = (await res.json()) as { template?: MasterTemplateRecord };
       if (data.template) applyLoadedMasterTemplate(data.template);
@@ -257,7 +264,15 @@ export function CadStudio({
         const res = await fetch(`/api/master-templates/${initialMasterId}`, {
           cache: "no-store",
         });
-        if (!res.ok || cancelled) return;
+        if (cancelled) return;
+        if (res.status === 403) {
+          const d = (await res.json().catch(() => ({}))) as { code?: string };
+          if (d.code === "PRO_REQUIRED") {
+            openUpgradeModal("Mẫu rập gốc chuẩn thuộc Gói Pro");
+          }
+          return;
+        }
+        if (!res.ok) return;
         const data = (await res.json()) as { template?: MasterTemplateRecord };
         if (data.template && !cancelled) {
           applyLoadedMasterTemplate(data.template);
@@ -269,7 +284,7 @@ export function CadStudio({
     return () => {
       cancelled = true;
     };
-  }, [initialMasterId]);
+  }, [initialMasterId, openUpgradeModal]);
 
   // Auto-load saved Cloud pattern if ?pattern=<id> is in URL
   useEffect(() => {
@@ -631,8 +646,15 @@ export function CadStudio({
                       <span>
                         {m.name} ({m.code})
                       </span>
-                      <span className="rounded bg-emerald-50 border border-emerald-200 px-1.5 py-0.5 text-[9px] font-bold text-emerald-700">
-                        Rập gốc
+                      <span
+                        className={cn(
+                          "rounded border px-1.5 py-0.5 text-[9px] font-bold",
+                          m.accessTier === "PRO"
+                            ? "bg-indigo-50 border-indigo-200 text-[#4F46E5]"
+                            : "bg-emerald-50 border-emerald-200 text-emerald-700"
+                        )}
+                      >
+                        {m.accessTier === "PRO" ? "Rập gốc PRO" : "Rập gốc FREE"}
                       </span>
                     </span>
                   </SelectItem>

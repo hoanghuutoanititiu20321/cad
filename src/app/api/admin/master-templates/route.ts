@@ -38,6 +38,8 @@ export async function GET() {
         sizes: Array.isArray(r.sizes) ? r.sizes : [r.baseSize],
         pieceCount: baseList.length,
         specCount: Array.isArray(r.specFields) ? r.specFields.length : 0,
+        previewImageUrl: r.previewImageUrl ?? null,
+        accessTier: r.accessTier === "FREE" ? "FREE" : "PRO",
         isPublished: r.isPublished,
         previewPolys: buildMasterPreviewPolys(piecesBySize, r.baseSize),
         createdAt: r.createdAt.toISOString(),
@@ -71,6 +73,8 @@ export async function POST(request: Request) {
       specFields?: MasterSpecField[];
       dxfPiecesBySize?: Record<string, StoredMasterPiece[]>;
       specTableRows?: Record<string, unknown>[] | null;
+      previewImageUrl?: string | null;
+      accessTier?: "FREE" | "PRO";
       isPublished?: boolean;
     };
 
@@ -113,6 +117,8 @@ export async function POST(request: Request) {
       specFields: specFields as unknown as Record<string, unknown>[],
       dxfPiecesBySize: piecesBySize as unknown as Record<string, unknown[]>,
       specTableRows: body.specTableRows ?? null,
+      previewImageUrl: body.previewImageUrl ?? null,
+      accessTier: body.accessTier === "FREE" ? "FREE" : "PRO",
       isPublished: body.isPublished ?? true,
       createdBy: auth.user.id,
       createdAt: now,
@@ -131,6 +137,8 @@ export async function POST(request: Request) {
       sizes,
       pieceCount: baseList.length,
       specCount: specFields.length,
+      previewImageUrl: body.previewImageUrl ?? null,
+      accessTier: body.accessTier === "FREE" ? "FREE" : "PRO",
       isPublished: body.isPublished ?? true,
       previewPolys: buildMasterPreviewPolys(piecesBySize, baseSize),
       createdAt: now.toISOString(),

@@ -39,6 +39,26 @@ export async function GET(
       }
     }
 
+    const accessTier = row.accessTier === "FREE" ? "FREE" : "PRO";
+    if (accessTier === "PRO") {
+      const auth = await getAuthContext();
+      const canUsePro =
+        auth.user &&
+        (auth.user.role === "ADMIN" ||
+          auth.user.effectivePlan === "PRO" ||
+          auth.user.effectivePlan === "STUDIO");
+      if (!canUsePro) {
+        return NextResponse.json(
+          {
+            error:
+              "Mẫu rập gốc này thuộc Gói Chuyên nghiệp (Pro). Vui lòng liên hệ đội ngũ FormCAD để nâng cấp gói.",
+            code: "PRO_REQUIRED",
+          },
+          { status: 403 }
+        );
+      }
+    }
+
     const template: MasterTemplateRecord = {
       id: row.id,
       code: row.code,
@@ -54,6 +74,8 @@ export async function GET(
         StoredMasterPiece[]
       >,
       specTableRows: (row.specTableRows ?? null) as unknown as ImportedSpecRow[] | null,
+      previewImageUrl: row.previewImageUrl ?? null,
+      accessTier,
       isPublished: row.isPublished,
       createdAt: row.createdAt.toISOString(),
       updatedAt: row.updatedAt.toISOString(),

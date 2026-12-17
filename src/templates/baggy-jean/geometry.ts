@@ -566,7 +566,11 @@ function buildBackPanel(
   const autoSmooth = options?.autoSmooth ?? true;
 
   const BASE_BACK_RISE_CM = 38.7;
-  const baseBackPanelRiseMm = roundMm(Math.max(185, (BASE_BACK_RISE_CM - p.waistbandHeight) * 10));
+  // Back Rise (38.7 cm) is a CURVED seat seam (horizontal back seat hook ~9 cm + vertical rise ~25 cm);
+  // authentic vertical CB elevation sits ~48 mm higher than Front Rise (chồm lưng sau chuẩn quần Jean)!
+  const baseBackPanelRiseMm = roundMm(
+    Math.max(185, (24.1 - p.waistbandHeight) * 10 + 48)
+  );
   const backRiseDeltaMm = (p.backRise - BASE_BACK_RISE_CM) * 10;
   const yokeCBMm = p.includeBackYoke ? roundMm(p.backYokeCenter * 10) : 0;
   const yokeSSMm = p.includeBackYoke ? roundMm(p.backYokeSide * 10) : 0;

@@ -9,7 +9,10 @@ import type {
   SizeCode,
 } from "@/lib/cad/types";
 import { SIZE_DEFINITIONS } from "@/templates/circle-skirt/grading";
-import { generateBaggyJeanGeometry } from "./geometry";
+import {
+  computeCurvedWaistbandSpecMm,
+  generateBaggyJeanGeometry,
+} from "./geometry";
 import { parseBaggyJeanParams } from "./schema";
 
 /**
@@ -60,17 +63,13 @@ export function generateBaggyJeanGrading(
     overrides?.skirtLengthStepCm !== undefined
       ? overrides.skirtLengthStepCm
       : BAGGY_JEAN_GRADE_RULES.inseamStepCm;
-  // Synchronize Outseam grading with Inseam + Back Waist Rise jump (accounting for side-hip curve factor)
-  // so Position 1 (Side Waist) & Position 2 (CB Waist) grade identically in Y across S-M-L-XL!
-  const outseamStep = roundCm(inseamStep + backRiseStep * 0.61, 2);
+  // Synchronize Outseam grading with Inseam + Back Waist Rise jump so Position 1 (Side Waist)
+  // & Position 2 (CB Waist) grade cleanly & parallel in Y across S-M-L-XL!
+  const outseamStep = roundCm(inseamStep + backRiseStep * 0.81, 2);
   const autoSmooth = overrides?.autoSmooth ?? true;
 
-  // Fixed curved waistband bottom sew radius from Base Size for symmetric Gerber AccuMark grading
-  const baseWbLenMm = base.waist * 10;
-  const baseWbHeightMm = base.waistbandHeight * 10;
-  const fixedWaistbandRBotMm = roundMm(
-    baseWbLenMm / (45 / baseWbHeightMm) + baseWbHeightMm
-  );
+  // Fixed curved waistband TOP sew radius from Base Size for symmetric Gerber AccuMark grading
+  const fixedWaistbandRTopMm = computeCurvedWaistbandSpecMm(base).rTop;
 
   // Pre-compute XL bounding layout so all graded sizes share identical Back Origin X & Aux Y anchors
   const xlDelta = SIZE_INDEX.XL - baseIdx;
@@ -88,7 +87,7 @@ export function generateBaggyJeanGrading(
   };
 
   const xlProbe = generateBaggyJeanGeometry(xlParams, {
-    fixedWaistbandRBotMm,
+    fixedWaistbandRTopMm,
     autoSmooth,
   });
   const xlFront = xlProbe.pieces[0];
@@ -104,7 +103,7 @@ export function generateBaggyJeanGrading(
   const baseProbe = generateBaggyJeanGeometry(rawBaseParams, {
     backOriginX: sharedBackOriginX,
     auxAnchorY: sharedAuxAnchorY,
-    fixedWaistbandRBotMm,
+    fixedWaistbandRTopMm,
     autoSmooth,
   });
   const fixedGrainlines: Record<string, { start: Point2D; end: Point2D }> = {};
@@ -149,7 +148,7 @@ export function generateBaggyJeanGrading(
     const geometry = generateBaggyJeanGeometry(sizeParams, {
       backOriginX: sharedBackOriginX,
       auxAnchorY: sharedAuxAnchorY,
-      fixedWaistbandRBotMm,
+      fixedWaistbandRTopMm,
       fixedGrainlines,
       autoSmooth,
     });

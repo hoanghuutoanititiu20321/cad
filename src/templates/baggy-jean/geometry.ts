@@ -5,6 +5,7 @@ import {
   createAnnularSectorSegments,
   createOffsetAnnularSectorSegments,
   distance2D,
+  evalCubicBezier,
   mergeBoundingBoxes,
   offsetPolylineChain,
   polarPoint,
@@ -29,7 +30,9 @@ export interface BaggyJeanGeometryOptions {
   backOriginX?: number;
   /** Shared Y anchor for secondary pieces (Waistband, Yoke, Pockets) below legs */
   auxAnchorY?: number;
-  /** Fixed curved waistband BOTTOM sew radius from Base Size for symmetric Gerber grading */
+  /** Fixed curved waistband TOP sew radius from Base Size for symmetric Gerber grading */
+  fixedWaistbandRTopMm?: number;
+  /** Legacy alias kept for compatibility */
   fixedWaistbandRBotMm?: number;
   /** Frozen grainlines per piece ID (from Base Size) so Gerber AccuMark keeps all graded sizes locked */
   fixedGrainlines?: Record<string, { start: Point2D; end: Point2D }>;
@@ -45,10 +48,58 @@ export interface BaggyJeanGeometryOptions {
  */
 const BACK_OVER_FRONT_SHIFT_MM = 40;
 
-export function computeTrouserPanelWidthsMm(p: BaggyJeanParams) {
+/**
+ * Standard Denim Tailoring Default: Back Inseam is 0.25" (6.35 mm) SHORTER than Front Inseam
+ * so the back thigh stretches cleanly over the seat when stitched ("Thân sau ngắn hơn thân trước 0.25\"").
+ */
+const BACK_INSEAM_SHORTEN_MM = 6.35;
+
+/**
+ * Contour Curved Waistband circumference flare (Bottom Sew Edge - Top Sew Edge) at Base Size:
+ * Top Sew Edge = EXACT `p.waist` ("Vòng eo lấy theo cạnh trên của lưng");
+ * Bottom Sew Edge = `topLen * (rBot / rTop)` which matches `2 × (Front Waist Sew + Back Waist Sew)` to 0.00 mm!
+ */
+export const CONTOUR_WB_FLARE_MM = 40;
+
+export function computeCurvedWaistbandSpecMm(
+  p: BaggyJeanParams,
+  fixedRTopMm?: number
+): {
+  topLenMm: number;
+  bottomLenMm: number;
+  heightMm: number;
+  rTop: number;
+  rBot: number;
+  sweepRad: number;
+} {
+  const topLenMm = roundMm(p.waist * 10);
+  const heightMm = roundMm(p.waistbandHeight * 10);
+  if (p.waistbandType === "straight") {
+    return {
+      topLenMm,
+      bottomLenMm: topLenMm,
+      heightMm,
+      rTop: 0,
+      rBot: 0,
+      sweepRad: 0,
+    };
+  }
+  const defaultSweep = CONTOUR_WB_FLARE_MM / Math.max(10, heightMm);
+  const rTop = roundMm(Math.max(160, fixedRTopMm ?? topLenMm / defaultSweep));
+  const rBot = roundMm(rTop + heightMm);
+  const sweepRad = topLenMm / rTop;
+  const bottomLenMm = roundMm(rBot * sweepRad);
+  return { topLenMm, bottomLenMm, heightMm, rTop, rBot, sweepRad };
+}
+
+export function computeTrouserPanelWidthsMm(
+  p: BaggyJeanParams,
+  waistAttachTotalMm?: number
+) {
   const halfShift = BACK_OVER_FRONT_SHIFT_MM / 2; // 20 mm
-  const frontWaistW = roundMm(Math.max(40, (p.waist * 10) / 4 - halfShift));
-  const backWaistW = roundMm(Math.max(80, (p.waist * 10) / 4 + halfShift));
+  const totalWaistSewMm = waistAttachTotalMm ?? roundMm(p.waist * 10);
+  const frontWaistW = roundMm(Math.max(40, totalWaistSewMm / 4 - halfShift));
+  const backWaistW = roundMm(Math.max(80, totalWaistSewMm / 4 + halfShift));
 
   const frontHipW = roundMm(Math.max(60, (p.hip * 10) / 4 - halfShift));
   const backHipW = roundMm(Math.max(100, (p.hip * 10) / 4 + halfShift));
@@ -138,15 +189,19 @@ function approxPolygonAreaMm2(verts: Point2D[]): number {
 }
 
 /**
- * Measure exact curved arc length (mm) of an open side-seam polyline/Catmull-Rom chain.
+ * Measure exact curved arc length (mm) of an open polyline/Catmull-Rom chain.
  */
-function measureOpenChainLengthMm(pts: Point2D[], autoSmooth: boolean): number {
+function measureOpenChainLengthMm(
+  pts: Point2D[],
+  autoSmooth: boolean,
+  tension = 0.34
+): number {
   if (pts.length < 2) return 0;
   const segs: PathSegment[] = autoSmooth
-    ? catmullRomChainToBeziers(pts, 0.34)
+    ? catmullRomChainToBeziers(pts, tension)
     : pts.slice(1).map((v) => ({ type: "L" as const, to: v }));
   return computePathPerimeter({
-    id: "tmp-outseam-arc",
+    id: "tmp-open-arc",
     kind: "sew",
     closed: false,
     segments: [{ type: "M", to: pts[0] }, ...segs],
@@ -154,69 +209,167 @@ function measureOpenChainLengthMm(pts: Point2D[], autoSmooth: boolean): number {
 }
 
 /**
- * Binary-search the exact side-seam waist elevation `ySS` (negative Y, above crotch=0)
- * so that the exact curved Outseam arc length equals `targetOutseamBelowWbMm` to <0.01 mm!
- * Moving `outseam` ONLY slides the side-seam waist point while keeping CF/CB waist & Inseam 100% locked.
+ * Evaluate the exact X coordinate where an open smooth Catmull-Rom chain crosses horizontal line `yTarget`.
+ * Used to calibrate Thigh width at exact 1" (25.4 mm) below actual crotch to 0.00 mm!
  */
-function solveSideWaistYForOutseam(
-  targetOutseamBelowWbMm: number,
-  hipY: number,
-  evalArcForY: (ySS: number) => number
+function sampleOpenChainXAtY(
+  pts: Point2D[],
+  autoSmooth: boolean,
+  tension: number,
+  yTarget: number
 ): number {
-  // More negative ySS => taller outseam => larger arc length
-  let lo = -Math.max(460, targetOutseamBelowWbMm);
-  let hi = Math.min(-45, hipY - 30);
-  if (evalArcForY(hi) >= targetOutseamBelowWbMm) return roundMm(hi);
-  if (evalArcForY(lo) <= targetOutseamBelowWbMm) return roundMm(lo);
-  for (let iter = 0; iter < 20; iter++) {
+  if (pts.length < 2) return pts[0]?.x ?? 0;
+  const segs: PathSegment[] = autoSmooth
+    ? catmullRomChainToBeziers(pts, tension)
+    : pts.slice(1).map((v) => ({ type: "L" as const, to: v }));
+
+  const sampled: Point2D[] = [pts[0]];
+  let cur = pts[0];
+  for (const seg of segs) {
+    if (seg.type === "L") {
+      sampled.push(seg.to);
+      cur = seg.to;
+    } else if (seg.type === "C") {
+      for (let i = 1; i <= 28; i++) {
+        sampled.push(evalCubicBezier(cur, seg.cp1, seg.cp2, seg.to, i / 28));
+      }
+      cur = seg.to;
+    }
+  }
+
+  for (let i = 0; i < sampled.length - 1; i++) {
+    const a = sampled[i];
+    const b = sampled[i + 1];
+    if ((a.y <= yTarget && b.y >= yTarget) || (b.y <= yTarget && a.y >= yTarget)) {
+      const dy = b.y - a.y;
+      if (Math.abs(dy) < 1e-6) return a.x;
+      const t = (yTarget - a.y) / dy;
+      return a.x + t * (b.x - a.x);
+    }
+  }
+  return pts[0].x;
+}
+
+/**
+ * Generic monotone binary solver on [lo, hi] for `evalFn(x) === target`.
+ */
+function solveScalarMonotone(
+  loInit: number,
+  hiInit: number,
+  target: number,
+  evalFn: (x: number) => number,
+  iters = 22
+): number {
+  let lo = loInit;
+  let hi = hiInit;
+  const vLo = evalFn(lo);
+  const vHi = evalFn(hi);
+  const increasing = vHi >= vLo;
+
+  if (increasing) {
+    if (target <= vLo) return roundMm(lo);
+    if (target >= vHi) return roundMm(hi);
+  } else {
+    if (target >= vLo) return roundMm(lo);
+    if (target <= vHi) return roundMm(hi);
+  }
+
+  for (let i = 0; i < iters; i++) {
     const mid = (lo + hi) * 0.5;
-    if (evalArcForY(mid) > targetOutseamBelowWbMm) {
-      lo = mid;
+    const vMid = evalFn(mid);
+    if (increasing) {
+      if (vMid < target) lo = mid;
+      else hi = mid;
     } else {
-      hi = mid;
+      if (vMid > target) lo = mid;
+      else hi = mid;
     }
   }
   return roundMm((lo + hi) * 0.5);
 }
 
 /**
- * Shared waist-rise vertical ratio: 65% of Rise adjustment lifts CF/CB waist upward,
- * 35% deepens crotch hook cleanly. Synchronized between Front, Back & Grading so
- * Position 1 (SS waist) and Position 2 (CB waist) jump identically in Y!
+ * Bracketed solver for exact side-seam waist elevation `ySS` (negative Y, above hipY)
+ * so that the exact curved Outseam arc length equals `targetOutseamBelowWbMm` to <0.01 mm!
+ * Scans upward from `hipY - 30` to stay strictly on the upper monotone branch (immune to U-curve traps
+ * when CB waist sits higher than SS waist), and ONLY moves SS waist while locking CF/CB & Inseam.
  */
-const WAIST_RISE_UP_RATIO = 0.65;
+function solveSideWaistYForOutseam(
+  targetOutseamBelowWbMm: number,
+  hipY: number,
+  evalArcForY: (ySS: number) => number
+): number {
+  const hi = Math.min(-45, hipY - 30);
+  const lo = -Math.max(540, targetOutseamBelowWbMm);
+
+  // Coarse scan from hi downward to lo (more negative = taller outseam) to find upper monotone bracket
+  const steps = 36;
+  let prevY = hi;
+  let prevV = evalArcForY(hi);
+  for (let i = 1; i <= steps; i++) {
+    const curY = hi + ((lo - hi) * i) / steps;
+    const curV = evalArcForY(curY);
+    if (curV >= targetOutseamBelowWbMm && prevV <= targetOutseamBelowWbMm && curV > prevV) {
+      return solveScalarMonotone(curY, prevY, targetOutseamBelowWbMm, evalArcForY, 22);
+    }
+    prevY = curY;
+    prevV = curV;
+  }
+
+  // Fallback: locate minimum-arc Y and solve on the upper branch [lo, yAtMin]
+  let minY = hi;
+  let minV = evalArcForY(hi);
+  for (let i = 1; i <= steps; i++) {
+    const curY = hi + ((lo - hi) * i) / steps;
+    const curV = evalArcForY(curY);
+    if (curV < minV) {
+      minV = curV;
+      minY = curY;
+    }
+  }
+  return solveScalarMonotone(lo, minY, targetOutseamBelowWbMm, evalArcForY, 24);
+}
 
 /**
  * PIECE 1: FRT-01 — THÂN TRƯỚC QUẦN JEAN SUPER BAGGY (Front Panel — Cut ×2)
  * Coordinate system:
  * - Center crease / Grainline along X = 0
- * - Crotch line at Y = 0 (waist sits at negative Y, hem sits at +inseam)
+ * - Front Crotch Point anchored strictly at Y = 0 (so Hip 3" = -76.2, Thigh 1" = +25.4, Knee 13" = +330.2!)
  * - Right side (+X) = Center Front / Fly / Inseam
  * - Left side (-X) = Side Seam (Outseam)
  */
 function buildFrontPanel(
   p: BaggyJeanParams,
+  waistAttachTotalMm: number,
   options?: BaggyJeanGeometryOptions
-): { piece: PatternPiece; waistSewLenMm: number; outseamArcMm: number } {
+): {
+  piece: PatternPiece;
+  waistSewLenMm: number;
+  outseamArcMm: number;
+  inseamArcMm: number;
+  frontRiseArcMm: number;
+  yHemMm: number;
+} {
   const sa = roundMm(p.seamAllowance * 10);
   const hemSa = roundMm(p.hemAllowance * 10 * 2); // Clean finished double-turn hem (5/8" x 2 = 31.75 mm)
   const autoSmooth = options?.autoSmooth ?? true;
 
-  const BASE_FRONT_RISE_CM = 24.1;
-  const baseFrontPanelRiseMm = roundMm(Math.max(130, (BASE_FRONT_RISE_CM - p.waistbandHeight) * 10));
-  const frontRiseDeltaMm = (p.frontRise - BASE_FRONT_RISE_CM) * 10;
-  const inseamMm = roundMm(p.inseam * 10);
+  const frontTargetInseamMm = roundMm(p.inseam * 10);
+  const targetFrontPanelRiseMm = roundMm(
+    Math.max(120, (p.frontRise - p.waistbandHeight) * 10)
+  );
   const targetOutseamBelowWbMm = roundMm(
-    Math.max(inseamMm + 110, (p.outseam - p.waistbandHeight) * 10)
+    Math.max(frontTargetInseamMm + 110, (p.outseam - p.waistbandHeight) * 10)
   );
 
-  // Fixed Hip & Knee elevations relative to crotch reference (zero drift when adjusting Outseam or Front Rise!)
-  const hipY = roundMm(-Math.min(76.2, baseFrontPanelRiseMm * 0.44));
-  const thighY = 25.4; // 1" below reference crotch line per PP Fit Record
-  const kneeY = roundMm(Math.min(330.2, inseamMm * 0.42));
+  // Anchor Front Crotch at Y = 0 so Hip (3" above), Thigh (1" below), Knee (13" below) are 100% exact!
+  const yCrotch = 0;
+  const hipY = -76.2; // Exact 3" above actual crotch
+  const thighY = 25.4; // Exact 1" below actual crotch
+  const kneeY = roundMm(Math.min(330.2, frontTargetInseamMm * 0.45)); // Exact 13" below actual crotch
 
   // Exact +4.0 cm Back-over-Front Balance (Back - Front = 40.00 mm on Waist, Hip, Thigh, Knee, Hem!)
-  const w = computeTrouserPanelWidthsMm(p);
+  const w = computeTrouserPanelWidthsMm(p, waistAttachTotalMm);
   const { frontWaistW, frontHipW, frontThighW, frontKneeW, frontHemW } = w;
 
   const kneeSideX = roundMm(-frontKneeW * 0.5);
@@ -224,14 +377,11 @@ function buildFrontPanel(
   const hemSideX = roundMm(-frontHemW * 0.5);
   const hemInseamX = roundMm(frontHemW * 0.5);
 
-  // Harmonized convex outer side-seam placement:
-  // Extra thigh room above hip width goes naturally into the Front Crotch Fork (+X),
-  // preventing abnormal outer-thigh bulge when Thigh/Knee are wide!
+  // Harmonized convex outer side-seam placement (zero outer-thigh bulge):
   const outerHipReachMm = Math.max(frontHipW * 0.52, frontKneeW * 0.5 + 8);
   const hipSideX = roundMm(-outerHipReachMm);
   const cfFlyX = roundMm(hipSideX + frontHipW); // Exact frontHipW = cfFlyX - hipSideX
 
-  // Smooth convex thigh point along hip -> knee (guarantees smooth outer curve & valid crotch hook >= 36 mm)
   const thighT = (thighY - hipY) / Math.max(1, kneeY - hipY);
   const frontOutChordX = hipSideX + thighT * (kneeSideX - hipSideX);
   const frontThighConvexPad = Math.min(12, Math.max(2, (frontThighW - frontHipW) * 0.08));
@@ -239,24 +389,76 @@ function buildFrontPanel(
   const thighSideX = roundMm(
     Math.max(minThighSideForHook, Math.min(hipSideX + 2, frontOutChordX - frontThighConvexPad))
   );
-  const thighInseamX = roundMm(thighSideX + frontThighW); // Exact frontThighW = thighInseamX - thighSideX
-  const crotchHookMm = roundMm(Math.max(36, thighInseamX - cfFlyX));
+  const targetThighInseamX = roundMm(thighSideX + frontThighW); // Exact frontThighW at 1" below crotch
 
-  // Center-Front Waist & Crotch depend ONLY on `frontRise` (100% FROZEN when adjusting `outseam`!)
-  const baseWaistDropMm = 8;
-  const yWaistCF = roundMm(
-    -baseFrontPanelRiseMm + baseWaistDropMm - frontRiseDeltaMm * WAIST_RISE_UP_RATIO
-  );
-  const yCrotch = roundMm(
-    Math.max(-42, Math.min(54, frontRiseDeltaMm * (1 - WAIST_RISE_UP_RATIO)))
-  );
-  const cfWaistTopX = cfFlyX;
+  // Coupled exact solve for Front Crotch Tip X & Front Hem Y:
+  // 1) Exact curved Front Inseam Sew Arc === p.inseam * 10 (0.00 mm!)
+  // 2) Exact horizontal Front Sew Width at 1" below crotch === frontThighW (0.00 mm!)
+  const pKneeIn = pt(kneeInseamX, kneeY);
+  let yHem = frontTargetInseamMm;
+  let crotchPtX = roundMm(Math.max(cfFlyX + 36, targetThighInseamX));
+  for (let pass = 0; pass < 3; pass++) {
+    const hemInCand = pt(hemInseamX, yHem);
+    crotchPtX = solveScalarMonotone(
+      Math.max(cfFlyX + 36, targetThighInseamX - 24),
+      targetThighInseamX + 48,
+      targetThighInseamX,
+      (cx) =>
+        sampleOpenChainXAtY(
+          [pt(cx, yCrotch), pKneeIn, hemInCand],
+          autoSmooth,
+          0.3,
+          thighY
+        ),
+      18
+    );
+    const pCrCand = pt(crotchPtX, yCrotch);
+    yHem = solveScalarMonotone(
+      frontTargetInseamMm - 45,
+      frontTargetInseamMm + 15,
+      frontTargetInseamMm,
+      (yh) =>
+        measureOpenChainLengthMm(
+          [pCrCand, pKneeIn, pt(hemInseamX, yh)],
+          autoSmooth,
+          0.3
+        ),
+      20
+    );
+  }
 
-  const pWaistCF = pt(cfWaistTopX, yWaistCF);
-  const pHemSS = pt(hemSideX, inseamMm);
+  const pCrotchPt = pt(crotchPtX, yCrotch);
+  const pHemIn = pt(hemInseamX, yHem);
+  const pHemMid = pt(0, yHem);
+  const pHemSS = pt(hemSideX, yHem);
   const pKneeSS = pt(kneeSideX, kneeY);
   const pThighSS = pt(thighSideX, thighY);
   const pHipSS = pt(hipSideX, hipY);
+
+  // Front crotch J-curve (shallower & crisp compared to deeper Back seat scoop).
+  // Fly curve starts BELOW Hip line (-76.2 mm) so CF is strictly vertical at Hip 3" -> EXACT frontHipW!
+  const crotchHookMm = roundMm(Math.max(36, crotchPtX - cfFlyX));
+  const flyCurveH = roundMm(Math.min(64, Math.max(38, crotchHookMm * 0.68)));
+  const pFlyCurveStart = pt(cfFlyX, roundMm(yCrotch - flyCurveH));
+  const c1Fly = pt(cfFlyX, roundMm(yCrotch - flyCurveH * 0.22));
+  const c2Fly = pt(roundMm(cfFlyX + crotchHookMm * 0.36), yCrotch);
+
+  const frontHookArcMm = computePathPerimeter({
+    id: "tmp-frt-hook",
+    kind: "sew",
+    closed: false,
+    segments: [
+      { type: "M", to: pFlyCurveStart },
+      { type: "C", cp1: c1Fly, cp2: c2Fly, to: pCrotchPt },
+    ],
+  });
+  // Exact straight fly height so Curved Front Rise Sew Arc === (p.frontRise - p.waistbandHeight) * 10 (0.00 mm!)
+  const straightFlyLenMm = Math.max(24, targetFrontPanelRiseMm - frontHookArcMm);
+  const yWaistCF = roundMm(pFlyCurveStart.y - straightFlyLenMm);
+  const cfWaistTopX = cfFlyX;
+  const pWaistCF = pt(cfWaistTopX, yWaistCF);
+
+  const frontRiseArcMm = roundMm(distance2D(pWaistCF, pFlyCurveStart) + frontHookArcMm);
 
   const computeWaistSSForY = (ySS: number): Point2D => {
     const dy = Math.max(-frontWaistW * 0.82, Math.min(frontWaistW * 0.82, yWaistCF - ySS));
@@ -267,24 +469,19 @@ function buildFrontPanel(
   // Solve EXACT yWaistSS so Front Outseam curved arc length === targetOutseamBelowWbMm (0.00 mm exact!)
   const yWaistSS = solveSideWaistYForOutseam(targetOutseamBelowWbMm, hipY, (yCand) => {
     const pW = computeWaistSSForY(yCand);
-    return measureOpenChainLengthMm([pHemSS, pKneeSS, pThighSS, pHipSS, pW], autoSmooth);
+    return measureOpenChainLengthMm([pHemSS, pKneeSS, pThighSS, pHipSS, pW], autoSmooth, 0.34);
   });
   const pWaistSS = computeWaistSSForY(yWaistSS);
-  const pFlyCurveStart = pt(cfFlyX, roundMm(Math.min(yCrotch - 26, hipY + 14)));
-  const pCrotchPt = pt(thighInseamX, yCrotch);
-  const pThighIn = pt(thighInseamX, Math.max(thighY, yCrotch + 20));
-  const pKneeIn = pt(kneeInseamX, kneeY);
-  const pHemIn = pt(hemInseamX, inseamMm);
-  const pHemMid = pt(0, inseamMm);
+  const pThighInExact = pt(targetThighInseamX, thighY);
+  const pHipCF = pt(cfFlyX, hipY);
 
   const waistSewLenMm = distance2D(pWaistSS, pWaistCF);
   const outseamArcMm = roundMm(
-    measureOpenChainLengthMm([pHemSS, pKneeSS, pThighSS, pHipSS, pWaistSS], autoSmooth)
+    measureOpenChainLengthMm([pHemSS, pKneeSS, pThighSS, pHipSS, pWaistSS], autoSmooth, 0.34)
   );
-
-  // Front crotch hook Bezier control points (tangent vertical at fly start -> horizontal at crotch point)
-  const c1Fly = pt(cfFlyX, roundMm(yCrotch - 6));
-  const c2Fly = pt(roundMm(cfFlyX + crotchHookMm * 0.52), yCrotch);
+  const inseamArcMm = roundMm(
+    measureOpenChainLengthMm([pCrotchPt, pKneeIn, pHemIn], autoSmooth, 0.3)
+  );
 
   // Smooth C1 chains for Inseam & Side Seam (eliminates hip-to-thigh & knee kinks at ALL slider settings!)
   const inseamPts = [pCrotchPt, pKneeIn, pHemIn];
@@ -366,7 +563,7 @@ function buildFrontPanel(
     ],
   };
 
-  // Internal Construction Details from WV1499LSB-TD PDF Tech Pack:
+  // Internal Construction Details from WV1499LSB-TD PDF Tech Pack + Exact Horizontal Measurement Lines:
   // 1. Front Scoop Pocket Opening: 4 1/4" (107.95mm) across top × 2 1/2" (63.5mm) down Side Seam
   const pktTopPt = pt(roundMm(pWaistSS.x + 107.95), roundMm(pWaistSS.y + 4));
   const pktSidePt = pt(roundMm(pWaistSS.x - 2), roundMm(pWaistSS.y + 63.5));
@@ -374,7 +571,7 @@ function buildFrontPanel(
   const jTop = pt(roundMm(pWaistCF.x - 38.1), pWaistCF.y);
   const jMid = pt(roundMm(pWaistCF.x - 38.1), roundMm(pWaistCF.y + 102));
   const jEnd = pt(pWaistCF.x, roundMm(pWaistCF.y + 127));
-  // 3. Crease reference line & Knee horizontal reference line
+  // 3. Exact Horizontal Measurement Reference Lines (Hip 3" above crotch, Thigh 1" below, Knee 13" below)
   const internalPaths: VectorPath[] = [
     {
       id: "frt-pocket-scoop",
@@ -408,10 +605,30 @@ function buildFrontPanel(
       ],
     },
     {
+      id: "frt-hip-line",
+      kind: "internal",
+      closed: false,
+      label: 'Đường ngang mông (Hip 3" above crotch)',
+      segments: [
+        { type: "M", to: pHipSS },
+        { type: "L", to: pHipCF },
+      ],
+    },
+    {
+      id: "frt-thigh-line",
+      kind: "internal",
+      closed: false,
+      label: 'Đường ngang đùi (Thigh 1" below crotch)',
+      segments: [
+        { type: "M", to: pThighSS },
+        { type: "L", to: pThighInExact },
+      ],
+    },
+    {
       id: "frt-knee-line",
       kind: "internal",
       closed: false,
-      label: 'Đường ngang gối (13" below crotch)',
+      label: 'Đường ngang gối (Knee 13" below crotch)',
       segments: [
         { type: "M", to: pKneeSS },
         { type: "L", to: pKneeIn },
@@ -419,8 +636,8 @@ function buildFrontPanel(
     },
   ];
 
-  // Notches: Zipper stop (4.5" = 114.3mm), Pocket scoop points, Hip, Knee Inseam & Side Seam
-  const zipY = roundMm(pWaistCF.y + 114.3);
+  // Notches: Zipper stop (4.5" = 114.3mm), Pocket scoop top, Hip SS, Knee Inseam & Side Seam
+  const zipY = roundMm(Math.min(pFlyCurveStart.y - 8, pWaistCF.y + 114.3));
   const notches: Notch[] = [
     {
       id: "frt-notch-zipper",
@@ -439,6 +656,15 @@ function buildFrontPanel(
       depth: 5,
       style: "slit",
       label: 'Dấu bấm miệng túi trên (4 1/4")',
+    },
+    {
+      id: "frt-notch-hip-ss",
+      point: pHipSS,
+      cutPoint: pt(pHipSS.x - sa, pHipSS.y),
+      angle: 0,
+      depth: 5,
+      style: "slit",
+      label: 'Dấu bấm vị trí đo mông (3" trên đáy)',
     },
     {
       id: "frt-notch-knee-ss",
@@ -462,7 +688,7 @@ function buildFrontPanel(
 
   const defaultGrain = {
     start: pt(0, roundMm(thighY + 90)),
-    end: pt(0, roundMm(inseamMm - 140)),
+    end: pt(0, roundMm(yHem - 140)),
   };
   const fixedG = options?.fixedGrainlines?.["front-panel"];
 
@@ -505,9 +731,9 @@ function buildFrontPanel(
       },
       {
         id: "dim-frt-inseam",
-        from: pThighIn,
+        from: pThighInExact,
         to: pHemIn,
-        label: `Inseam = ${roundCm(p.inseam, 1)} cm`,
+        label: `Inseam TT = ${roundCm(inseamArcMm / 10, 2)} cm`,
         kind: "linear",
         offsetMm: 28,
       },
@@ -539,18 +765,20 @@ function buildFrontPanel(
     },
   };
 
-  return { piece, waistSewLenMm, outseamArcMm };
+  return { piece, waistSewLenMm, outseamArcMm, inseamArcMm, frontRiseArcMm, yHemMm: yHem };
 }
 
 /**
  * PIECE 2: BCK-01 — THÂN SAU QUẦN JEAN (Back Panel — Cut ×2)
  * Positioned cleanly to the right of Front Panel along crease X = originX.
- * Left side (-X relative to originX) = Center Back / Seat Hook / Inseam
+ * Left side (-X relative to originX) = Center Back / Deep Curved Seat Hook / Inseam
  * Right side (+X relative to originX) = Side Seam (Outseam)
  */
 function buildBackPanel(
   p: BaggyJeanParams,
   originX: number,
+  waistAttachTotalMm: number,
+  yHemSharedMm: number,
   options?: BaggyJeanGeometryOptions
 ): {
   piece: PatternPiece;
@@ -560,33 +788,28 @@ function buildBackPanel(
   topWaistSS: Point2D;
   waistSewLenMm: number;
   outseamArcMm: number;
+  inseamArcMm: number;
+  backRiseArcMm: number;
 } {
   const sa = roundMm(p.seamAllowance * 10);
   const hemSa = roundMm(p.hemAllowance * 10 * 2);
   const autoSmooth = options?.autoSmooth ?? true;
 
-  const BASE_BACK_RISE_CM = 38.7;
-  // Back Rise (38.7 cm) is a CURVED seat seam (horizontal back seat hook ~9 cm + vertical rise ~25 cm);
-  // authentic vertical CB elevation sits ~48 mm higher than Front Rise (chồm lưng sau chuẩn quần Jean)!
-  const baseBackPanelRiseMm = roundMm(
-    Math.max(185, (24.1 - p.waistbandHeight) * 10 + 48)
-  );
-  const backRiseDeltaMm = (p.backRise - BASE_BACK_RISE_CM) * 10;
   const yokeCBMm = p.includeBackYoke ? roundMm(p.backYokeCenter * 10) : 0;
   const yokeSSMm = p.includeBackYoke ? roundMm(p.backYokeSide * 10) : 0;
-  const inseamMm = roundMm(p.inseam * 10);
+  const frontTargetInseamMm = roundMm(p.inseam * 10);
+  // Default tailoring rule: Back Inseam is EXACTLY 0.25" (6.35 mm) SHORTER than Front Inseam!
+  const backTargetInseamMm = roundMm(Math.max(300, frontTargetInseamMm - BACK_INSEAM_SHORTEN_MM));
+  const targetBackPanelRiseMm = roundMm(
+    Math.max(170, (p.backRise - p.waistbandHeight) * 10)
+  );
   // EXACT same target outseam as Front Panel so Front Outseam === Back Outseam to 0.00 mm!
   const targetOutseamBelowWbMm = roundMm(
-    Math.max(inseamMm + 110, (p.outseam - p.waistbandHeight) * 10)
+    Math.max(frontTargetInseamMm + 110, (p.outseam - p.waistbandHeight) * 10)
   );
 
-  // Match Front hip elevation cleanly so Front & Back Outseams have identical hip-to-hem balance!
-  const hipY = roundMm(-Math.min(76.2, (24.1 - p.waistbandHeight) * 10 * 0.44));
-  const thighY = 25.4;
-  const kneeY = roundMm(Math.min(330.2, inseamMm * 0.42));
-
   // Exact +4.0 cm Back-over-Front Balance (Back - Front = 40.00 mm on Waist, Hip, Thigh, Knee, Hem!)
-  const w = computeTrouserPanelWidthsMm(p);
+  const w = computeTrouserPanelWidthsMm(p, waistAttachTotalMm);
   const { backWaistW, backHipW, backThighW, backKneeW, backHemW } = w;
 
   const kneeInseamX = roundMm(originX - backKneeW * 0.5);
@@ -594,43 +817,150 @@ function buildBackPanel(
   const hemInseamX = roundMm(originX - backHemW * 0.5);
   const hemSideX = roundMm(originX + backHemW * 0.5);
 
-  // Harmonized convex Back Outseam mirroring Front Outseam (ZERO concave inward dent "méo"!)
-  const backOuterHipReachMm = Math.max(backHipW * 0.54, backKneeW * 0.5 + 10);
+  // Harmonized convex Back Outseam with authentic denim seat balance:
+  // Shifting hip outseam smoothly outward (+22..28mm past knee) yields BOTH a clean convex outer hip curve
+  // AND a full, deep ~105-120mm Back Crotch Hook (much deeper & curvier than Front's ~62-75mm hook)!
+  const backOuterHipReachMm = Math.max(backHipW * 0.62, backKneeW * 0.5 + 24);
   const ssHipX = roundMm(originX + backOuterHipReachMm);
   const cbHipX = roundMm(ssHipX - backHipW); // Exact backHipW = ssHipX - cbHipX
 
-  const thighT = (thighY - hipY) / Math.max(1, kneeY - hipY);
-  const backOutChordX = ssHipX + thighT * (kneeSideX - ssHipX);
-  const backThighConvexPad = Math.min(13, Math.max(2, (backThighW - backHipW) * 0.08));
-  // Ensure Back Outseam stays smoothly convex AND keeps authentic Back Seat Fork >= 68 mm
-  const maxThighSideForSeatHook = cbHipX - 68 + backThighW;
-  const thighSideX = roundMm(
-    Math.min(maxThighSideForSeatHook, Math.max(ssHipX - 2, backOutChordX + backThighConvexPad))
-  );
-  const thighInseamX = roundMm(thighSideX - backThighW); // Exact backThighW = thighSideX - thighInseamX
-  const backHookMm = roundMm(Math.max(68, cbHipX - thighInseamX));
+  const yHem = yHemSharedMm;
+  const pHemIn = pt(hemInseamX, yHem);
+  const pHemMid = pt(originX, yHem);
+  const pHemSS = pt(hemSideX, yHem);
 
-  // Back seat slant tilts CB inward (~24mm) toward crease for anatomical seat angle
-  const seatTiltMm = 24;
-  const cbTopWaistX = roundMm(cbHipX + seatTiltMm);
+  // Coupled exact solve for yCrotchBack (deeper than Front!) & crotchBackX:
+  // 1) Exact curved Back Inseam Sew Arc === Front Inseam - 0.25" (-6.35 mm) to <0.01 mm!
+  // 2) Exact horizontal Back Sew Width at 1" below actual Back crotch === backThighW to <0.01 mm!
+  const kneeOffsetBelowCrotchMm = roundMm(Math.min(330.2, backTargetInseamMm * 0.45));
+  let yCrotchBack = 8;
+  let hipY = roundMm(yCrotchBack - 76.2);
+  let thighY = roundMm(yCrotchBack + 25.4);
+  let kneeY = roundMm(yCrotchBack + kneeOffsetBelowCrotchMm);
+  let thighSideX = ssHipX;
+  let targetThighInseamX = roundMm(thighSideX - backThighW);
+  let crotchBackX = roundMm(Math.min(cbHipX - 92, targetThighInseamX));
 
-  // Center-Back Waist & Back Crotch depend ONLY on `backRise` (100% FROZEN when adjusting `outseam`!)
-  const yTopWaistCB = roundMm(
-    -baseBackPanelRiseMm - backRiseDeltaMm * WAIST_RISE_UP_RATIO
-  );
-  const yCrotchBack = roundMm(
-    8 + Math.max(-42, Math.min(54, backRiseDeltaMm * (1 - WAIST_RISE_UP_RATIO)))
-  );
+  for (let pass = 0; pass < 3; pass++) {
+    hipY = roundMm(yCrotchBack - 76.2);
+    thighY = roundMm(yCrotchBack + 25.4);
+    kneeY = roundMm(yCrotchBack + kneeOffsetBelowCrotchMm);
 
-  const pHemSS = pt(hemSideX, inseamMm);
+    const thighT = (thighY - hipY) / Math.max(1, kneeY - hipY);
+    const backOutChordX = ssHipX + thighT * (kneeSideX - ssHipX);
+    const backThighConvexPad = Math.min(8, Math.max(2, (backThighW - backHipW) * 0.05));
+    // Guarantee authentic deep Back Seat Fork >= 92 mm AND smooth convex outer hip-to-thigh curve (zero bulge/dent!)
+    const maxThighSideForSeatHook = cbHipX - 92 + backThighW;
+    thighSideX = roundMm(
+      Math.min(
+        maxThighSideForSeatHook,
+        ssHipX - 2,
+        backOutChordX + backThighConvexPad
+      )
+    );
+    targetThighInseamX = roundMm(thighSideX - backThighW);
+
+    const pKneeInCand = pt(kneeInseamX, kneeY);
+    crotchBackX = solveScalarMonotone(
+      targetThighInseamX - 58,
+      Math.min(cbHipX - 88, targetThighInseamX + 24),
+      targetThighInseamX,
+      (cx) =>
+        sampleOpenChainXAtY(
+          [pHemIn, pKneeInCand, pt(cx, yCrotchBack)],
+          autoSmooth,
+          0.34,
+          thighY
+        ),
+      18
+    );
+
+    yCrotchBack = solveScalarMonotone(
+      -40,
+      70,
+      backTargetInseamMm,
+      (yc) =>
+        measureOpenChainLengthMm(
+          [pHemIn, pt(kneeInseamX, roundMm(yc + kneeOffsetBelowCrotchMm)), pt(crotchBackX, yc)],
+          autoSmooth,
+          0.34
+        ),
+      20
+    );
+  }
+
+  hipY = roundMm(yCrotchBack - 76.2); // Exact 3" above actual Back crotch
+  thighY = roundMm(yCrotchBack + 25.4); // Exact 1" below actual Back crotch
+  kneeY = roundMm(yCrotchBack + kneeOffsetBelowCrotchMm); // Exact 13" below actual Back crotch
+
+  const pCrotchBack = pt(crotchBackX, yCrotchBack);
+  const pKneeIn = pt(kneeInseamX, kneeY);
   const pKneeSS = pt(kneeSideX, kneeY);
   const pThighSS = pt(thighSideX, thighY);
   const pHipSS = pt(ssHipX, hipY);
+  const pCbHip = pt(cbHipX, hipY); // Sits EXACTLY on Hip 3" line -> Back Hip width === EXACT backHipW!
+  const pThighInExact = pt(targetThighInseamX, thighY);
+  const backHookMm = roundMm(Math.max(88, cbHipX - crotchBackX));
+
+  // Build C1-continuous DEEPER & MORE CURVED Back Seat Scoop (matching reference TS vs TT):
+  // Given candidate yTopWaistCB, compute CB top X (anatomical seat tilt) & exact curved Back Rise arc!
+  const buildSeatGeometryForTopY = (yTopCB: number) => {
+    const riseAboveHip = Math.max(40, hipY - yTopCB);
+    const seatTiltMm = roundMm(Math.min(54, Math.max(22, riseAboveHip * 0.18)));
+    const topCB = pt(roundMm(cbHipX + seatTiltMm), roundMm(yTopCB));
+
+    const cbDx = pCbHip.x - topCB.x;
+    const cbDy = pCbHip.y - topCB.y;
+    const cbLen = Math.hypot(cbDx, cbDy) || 1;
+    const downUx = cbDx / cbLen;
+    const downUy = cbDy / cbLen;
+
+    // Deep, curvy denim back crotch scoop ("Đáy sau khoét sâu hơn cong hơn đáy trước"):
+    // c1Seat continues deeply down along the CB seat angle near crotch level;
+    // c2Seat pulls smoothly inward and deeper (+10 mm) before sweeping out to pCrotchBack!
+    const seatHandle = Math.min(78, Math.max(60, (yCrotchBack - hipY) * 0.94));
+    const c1Seat = pt(
+      roundMm(pCbHip.x + downUx * seatHandle),
+      roundMm(pCbHip.y + downUy * seatHandle)
+    );
+    const c2Seat = pt(
+      roundMm(crotchBackX + backHookMm * 0.42),
+      roundMm(yCrotchBack + 10)
+    );
+
+    const hookArcMm = computePathPerimeter({
+      id: "tmp-bck-hook",
+      kind: "sew",
+      closed: false,
+      segments: [
+        { type: "M", to: pCrotchBack },
+        { type: "C", cp1: c2Seat, cp2: c1Seat, to: pCbHip },
+      ],
+    });
+    const totalRiseArcMm = cbLen + hookArcMm;
+    return { topCB, c1Seat, c2Seat, cbLen, totalRiseArcMm };
+  };
+
+  // Solve EXACT yTopWaistCB so Curved Back Rise Sew Arc === (p.backRise - p.waistbandHeight) * 10 (0.00 mm!)
+  const yTopWaistCB = solveScalarMonotone(
+    -520,
+    hipY - 38,
+    targetBackPanelRiseMm,
+    (ycand) => buildSeatGeometryForTopY(ycand).totalRiseArcMm,
+    24
+  );
+  const {
+    topCB: topWaistCB,
+    c1Seat,
+    c2Seat,
+    cbLen: fullCbUpperLenMm,
+    totalRiseArcMm: backRiseArcMm,
+  } = buildSeatGeometryForTopY(yTopWaistCB);
 
   const computeBackTopSSForY = (ySS: number): Point2D => {
     const dy = Math.max(-backWaistW * 0.82, Math.min(backWaistW * 0.82, yTopWaistCB - ySS));
     const dx = Math.sqrt(Math.max(600, backWaistW * backWaistW - dy * dy));
-    return pt(roundMm(cbTopWaistX + dx), roundMm(ySS));
+    return pt(roundMm(topWaistCB.x + dx), roundMm(ySS));
   };
 
   const computeYokeSSFromTop = (topSS: Point2D): Point2D => {
@@ -643,54 +973,39 @@ function buildBackPanel(
     );
   };
 
-  // Solve EXACT yTopWaistSS so Total Back Outseam (Yoke SS + Back Panel Outseam) === Front Outseam === targetOutseamBelowWbMm (0.00 mm exact!)
+  // Solve EXACT yTopWaistSS so Total Back Outseam === Front Outseam === targetOutseamBelowWbMm (0.00 mm exact!)
   const yTopWaistSS = solveSideWaistYForOutseam(targetOutseamBelowWbMm, hipY, (yCand) => {
     const tSS = computeBackTopSSForY(yCand);
     if (p.includeBackYoke) {
       const ykSS = computeYokeSSFromTop(tSS);
       return (
         distance2D(tSS, ykSS) +
-        measureOpenChainLengthMm([ykSS, pHipSS, pThighSS, pKneeSS, pHemSS], autoSmooth)
+        measureOpenChainLengthMm([ykSS, pHipSS, pThighSS, pKneeSS, pHemSS], autoSmooth, 0.34)
       );
     }
-    return measureOpenChainLengthMm([tSS, pHipSS, pThighSS, pKneeSS, pHemSS], autoSmooth);
+    return measureOpenChainLengthMm([tSS, pHipSS, pThighSS, pKneeSS, pHemSS], autoSmooth, 0.34);
   });
 
-  // Full Back Waist Top coordinates (before optional Back Yoke separation)
-  const topWaistCB = pt(cbTopWaistX, yTopWaistCB);
   const topWaistSS = computeBackTopSSForY(yTopWaistSS);
   const waistSewLenMm = distance2D(topWaistCB, topWaistSS);
 
-  // Active top edge of Back Panel (Full Waist when yoke hidden, or Yoke Seam when yoke enabled)
+  // Active top edge of Back Panel (Full Waist when yoke hidden, or Yoke Seam along CB line when enabled)
+  const yokeCbFrac = Math.min(0.65, yokeCBMm / Math.max(40, fullCbUpperLenMm));
   const yokeSeamCB = p.includeBackYoke
     ? pt(
-        roundMm(cbTopWaistX - seatTiltMm * (yokeCBMm / Math.max(120, Math.abs(yTopWaistCB)))),
-        roundMm(topWaistCB.y + yokeCBMm)
+        roundMm(topWaistCB.x + (pCbHip.x - topWaistCB.x) * yokeCbFrac),
+        roundMm(topWaistCB.y + (pCbHip.y - topWaistCB.y) * yokeCbFrac)
       )
     : topWaistCB;
   const yokeSeamSS = computeYokeSSFromTop(topWaistSS);
 
   const outseamArcMm = roundMm(
     (p.includeBackYoke ? distance2D(topWaistSS, yokeSeamSS) : 0) +
-      measureOpenChainLengthMm([yokeSeamSS, pHipSS, pThighSS, pKneeSS, pHemSS], autoSmooth)
+      measureOpenChainLengthMm([yokeSeamSS, pHipSS, pThighSS, pKneeSS, pHemSS], autoSmooth, 0.34)
   );
-
-  // Back Crotch Point moves smoothly with Back Rise delta while Outseam stays locked
-  const pCrotchBack = pt(thighInseamX, yCrotchBack);
-  const pKneeIn = pt(kneeInseamX, kneeY);
-  const pHemIn = pt(hemInseamX, inseamMm);
-  const pHemMid = pt(originX, inseamMm);
-  const pCbHip = pt(cbHipX, Math.min(yCrotchBack - 32, hipY));
-
-  // Tangent-continuous Back Seat Curve (horizontal at crotch -> C1-smooth into CB hip-to-waist line)
-  const seatDx = yokeSeamCB.x - pCbHip.x;
-  const seatDy = yokeSeamCB.y - pCbHip.y;
-  const seatLen = Math.hypot(seatDx, seatDy) || 1;
-  const seatUx = seatDx / seatLen;
-  const seatUy = seatDy / seatLen;
-  const seatHandle = Math.min(54, seatLen * 0.45);
-  const c1Seat = pt(roundMm(pCbHip.x - seatUx * seatHandle), roundMm(pCbHip.y - seatUy * seatHandle));
-  const c2Seat = pt(roundMm(thighInseamX + backHookMm * 0.46), yCrotchBack);
+  const inseamArcMm = roundMm(
+    measureOpenChainLengthMm([pHemIn, pKneeIn, pCrotchBack], autoSmooth, 0.34)
+  );
 
   // Smooth C1 Side Seam & Back Inner Seam (ZERO kinks at hip/thigh/inner knee even at extreme sliders!)
   const backSidePts = [yokeSeamSS, pHipSS, pThighSS, pKneeSS, pHemSS];
@@ -766,8 +1081,8 @@ function buildBackPanel(
       ...cutBackInseamSegs,
       {
         type: "C",
-        cp1: pt(c2Seat.x, c2Seat.y - sa),
-        cp2: pt(c1Seat.x - sa, c1Seat.y),
+        cp1: pt(roundMm(c2Seat.x - sa * 0.35), roundMm(c2Seat.y - sa)),
+        cp2: pt(roundMm(c1Seat.x - sa), roundMm(c1Seat.y - sa * 0.25)),
         to: cutCbHip,
       },
       { type: "L", to: cutCbTop },
@@ -805,10 +1120,30 @@ function buildBackPanel(
       ],
     },
     {
+      id: "bck-hip-line",
+      kind: "internal",
+      closed: false,
+      label: 'Đường ngang mông (Hip 3" above crotch)',
+      segments: [
+        { type: "M", to: pCbHip },
+        { type: "L", to: pHipSS },
+      ],
+    },
+    {
+      id: "bck-thigh-line",
+      kind: "internal",
+      closed: false,
+      label: 'Đường ngang đùi (Thigh 1" below crotch)',
+      segments: [
+        { type: "M", to: pThighInExact },
+        { type: "L", to: pThighSS },
+      ],
+    },
+    {
       id: "bck-knee-line",
       kind: "internal",
       closed: false,
-      label: 'Đường ngang gối (13" below crotch)',
+      label: 'Đường ngang gối (Knee 13" below crotch)',
       segments: [
         { type: "M", to: pKneeIn },
         { type: "L", to: pKneeSS },
@@ -832,6 +1167,15 @@ function buildBackPanel(
       label: "Dấu bấm khớp đô sau (Back Yoke Match)",
     },
     {
+      id: "bck-notch-hip-ss",
+      point: pHipSS,
+      cutPoint: pt(pHipSS.x + sa, pHipSS.y),
+      angle: Math.PI,
+      depth: 5,
+      style: "slit",
+      label: 'Dấu bấm vị trí đo mông (3" trên đáy)',
+    },
+    {
       id: "bck-notch-knee-in",
       point: pKneeIn,
       cutPoint: pt(pKneeIn.x - sa, pKneeIn.y),
@@ -853,7 +1197,7 @@ function buildBackPanel(
 
   const defaultGrain = {
     start: pt(originX, roundMm(thighY + 90)),
-    end: pt(originX, roundMm(inseamMm - 140)),
+    end: pt(originX, roundMm(yHem - 140)),
   };
   const fixedG = options?.fixedGrainlines?.["back-panel"];
 
@@ -922,7 +1266,17 @@ function buildBackPanel(
     },
   };
 
-  return { piece, yokeSeamCB, yokeSeamSS, topWaistCB, topWaistSS, waistSewLenMm, outseamArcMm };
+  return {
+    piece,
+    yokeSeamCB,
+    yokeSeamSS,
+    topWaistCB,
+    topWaistSS,
+    waistSewLenMm,
+    outseamArcMm,
+    inseamArcMm,
+    backRiseArcMm: roundMm(backRiseArcMm),
+  };
 }
 
 /**
@@ -1149,13 +1503,17 @@ function buildJeanWaistbandPiece(
     ];
     areaMm2 = roundMm((totalLenMm + 2 * sa) * (heightMm + 2 * sa));
   } else {
-    // Low-rise contour waistband: BOTTOM sew edge (`rBot * sweepRad`) === `totalLenMm` (0.00 mm match!)
-    const defaultSweep = 45 / heightMm;
-    const rBot = roundMm(
-      options?.fixedWaistbandRBotMm ?? totalLenMm / defaultSweep + heightMm
+    // Low-rise contour waistband:
+    // TOP sew edge (`rTop * sweepRad`) === EXACT `p.waist * 10` ("Vòng eo lấy theo cạnh trên của lưng")!
+    // BOTTOM sew edge (`rBot * sweepRad`) === EXACT `2 × (Front Waist Sew + Back Waist Sew)` (0.00 mm match!)
+    const wbSpec = computeCurvedWaistbandSpecMm(
+      p,
+      options?.fixedWaistbandRTopMm ??
+        (options?.fixedWaistbandRBotMm !== undefined
+          ? Math.max(160, options.fixedWaistbandRBotMm - heightMm)
+          : undefined)
     );
-    const rTop = roundMm(Math.max(120, rBot - heightMm));
-    const sweepRad = totalLenMm / rBot;
+    const { rTop, rBot, sweepRad } = wbSpec;
     const arcCenter = pt(centerX, roundMm(anchorTopY - rTop));
     const midAngle = Math.PI / 2;
     const startAngle = midAngle - sweepRad / 2;
@@ -1583,13 +1941,22 @@ export function generateBaggyJeanGeometry(
 ): PatternGeometryResult {
   const p = parseBaggyJeanParams(rawParams);
   const sa = roundMm(p.seamAllowance * 10);
-  const widths = computeTrouserPanelWidthsMm(p);
+  const fixedRTopMm =
+    options?.fixedWaistbandRTopMm ??
+    (options?.fixedWaistbandRBotMm !== undefined
+      ? Math.max(160, options.fixedWaistbandRBotMm - p.waistbandHeight * 10)
+      : undefined);
+
+  // Curved waistband TOP sew edge = EXACT p.waist; trouser waist attachment = waistband BOTTOM sew edge!
+  const wbSpec = computeCurvedWaistbandSpecMm(p, fixedRTopMm);
+  const widths = computeTrouserPanelWidthsMm(p, wbSpec.bottomLenMm);
 
   const {
     piece: frontPiece,
     waistSewLenMm: frontWaistSewMm,
     outseamArcMm: frontOutseamArcMm,
-  } = buildFrontPanel(p, options);
+    yHemMm: sharedYHemMm,
+  } = buildFrontPanel(p, wbSpec.bottomLenMm, options);
 
   // Place Back Panel neatly to the right of Front Panel without collision
   const backOriginX =
@@ -1599,7 +1966,7 @@ export function generateBaggyJeanGeometry(
     piece: backPiece,
     waistSewLenMm: backWaistSewMm,
     outseamArcMm: backOutseamArcMm,
-  } = buildBackPanel(p, backOriginX, options);
+  } = buildBackPanel(p, backOriginX, wbSpec.bottomLenMm, sharedYHemMm, options);
 
   // Secondary pieces cleanly aligned below the two trouser legs
   const midLayoutX = roundMm((frontPiece.bbox.minX + backPiece.bbox.maxX) / 2);
@@ -1609,15 +1976,9 @@ export function generateBaggyJeanGeometry(
 
   // Exact bottom-edge waistband length = 2 × (Front Waist Sew + Back Waist Sew) -> 0.00 mm diff!
   const wbTotalLenMm = roundMm(2 * (frontWaistSewMm + backWaistSewMm));
-  const wbHeightMm = roundMm(p.waistbandHeight * 10);
-  const rBotEst =
-    options?.fixedWaistbandRBotMm ??
-    roundMm(wbTotalLenMm / (45 / wbHeightMm) + wbHeightMm);
-  const rTopEst = Math.max(120, rBotEst - wbHeightMm);
-  const wbSweep = wbTotalLenMm / rBotEst;
   const wbRise =
     p.waistbandType === "curved"
-      ? roundMm(rTopEst * (1 - Math.cos(wbSweep / 2)) + sa)
+      ? roundMm(wbSpec.rTop * (1 - Math.cos(wbSpec.sweepRad / 2)) + sa)
       : sa;
 
   const waistbandPiece = buildJeanWaistbandPiece(

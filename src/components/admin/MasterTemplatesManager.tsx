@@ -483,7 +483,7 @@ export function MasterTemplatesManager({ onToast }: MasterTemplatesManagerProps)
       <input
         ref={dxfRef}
         type="file"
-        accept=".dxf"
+        accept=".dxf,.DXF"
         className="hidden"
         onChange={(e) => {
           void handleDxfFile(e.target.files?.[0]);

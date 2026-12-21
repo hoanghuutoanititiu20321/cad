@@ -4,7 +4,6 @@ import React, { useState } from "react";
 import {
   AlertTriangle,
   ArrowLeftRight,
-  Calculator,
   ChevronDown,
   ChevronRight,
   PanelLeftClose,
@@ -42,6 +41,7 @@ import {
 } from "@/lib/cad/sizeSystems";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
+import { DecimalInput } from "@/components/ui/decimal-input";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import {
@@ -80,7 +80,6 @@ export function ParameterPanel({
   baseSize,
   sizeList,
   userEnv,
-  formulas,
   warnings,
   onChange,
   onApplyPreset,
@@ -106,12 +105,17 @@ export function ParameterPanel({
       const rawNum = Number(current);
       const convertCm = isImperial && field.unit === "cm";
       const displayUnit = convertCm ? "in" : field.unit;
-      const displayVal = convertCm
-        ? roundTo(cmToInches(rawNum), userEnv.precision)
-        : roundTo(rawNum, userEnv.precision);
+      // Preserve clean 1/8" & 1/16" decimal precision (e.g. 33.3125, 28.625, 31.75) in Imperial mode
+      const rawDisplay = convertCm ? cmToInches(rawNum) : rawNum;
+      const isCleanSixteenth =
+        convertCm &&
+        Math.abs(rawDisplay * 16 - Math.round(rawDisplay * 16)) < 0.015;
+      const displayVal = isCleanSixteenth
+        ? roundTo(Math.round(rawDisplay * 16) / 16, 4)
+        : roundTo(rawDisplay, userEnv.precision);
       const displayMin = convertCm ? roundTo(cmToInches(field.min), 2) : field.min;
       const displayMax = convertCm ? roundTo(cmToInches(field.max), 2) : field.max;
-      const displayStep = convertCm ? roundTo(cmToInches(field.step), 2) || 0.1 : field.step;
+      const displayStep = convertCm ? roundTo(cmToInches(field.step), 2) || 0.125 : field.step;
 
       return (
         <div key={field.key} className="space-y-2">
@@ -120,31 +124,30 @@ export function ParameterPanel({
               {field.label}
             </Label>
             <div className="flex items-center gap-1 shrink-0">
-              <Input
+              <DecimalInput
                 id={`param-${field.key}`}
-                type="number"
                 value={displayVal}
                 min={displayMin}
                 max={displayMax}
                 step={displayStep}
-                onChange={(e) => {
-                  const parsed = parseFloat(e.target.value);
-                  if (!Number.isNaN(parsed)) {
-                    const cmVal = convertCm ? roundTo(inchesToCm(parsed), 2) : parsed;
-                    onChange(field.key, cmVal);
-                  }
+                maxDecimals={4}
+                fallbackValue={
+                  convertCm
+                    ? roundTo(cmToInches(Number(field.defaultValue)), 2)
+                    : Number(field.defaultValue)
+                }
+                onValueChange={(parsed) => {
+                  const cmVal = convertCm ? roundTo(inchesToCm(parsed), 4) : parsed;
+                  onChange(field.key, cmVal);
                 }}
-                onBlur={(e) => {
-                  const parsed = parseFloat(e.target.value);
-                  if (Number.isNaN(parsed)) {
-                    onChange(field.key, field.defaultValue);
-                  } else {
-                    const cmVal = convertCm ? roundTo(inchesToCm(parsed), 2) : parsed;
-                    const clamped = Math.min(field.max, Math.max(field.min, cmVal));
-                    onChange(field.key, clamped);
-                  }
+                onCommit={(clampedDisplay) => {
+                  const cmVal = convertCm
+                    ? roundTo(inchesToCm(clampedDisplay), 4)
+                    : clampedDisplay;
+                  const clampedCm = Math.min(field.max, Math.max(field.min, cmVal));
+                  onChange(field.key, clampedCm);
                 }}
-                className="h-7 w-18 px-2 text-right font-mono text-xs font-semibold tabular-nums"
+                className="h-7 w-20 px-2 text-right font-mono text-xs font-semibold tabular-nums"
               />
               <span className="w-6 text-[11px] font-medium text-slate-500">
                 {displayUnit}
@@ -384,11 +387,11 @@ export function ParameterPanel({
                 <div className="space-y-0.5">
                   <Label className="text-[10px] text-slate-500">Yard (yd)</Label>
                   <Input
-                    type="number"
-                    step={0.1}
+                    type="text"
+                    inputMode="decimal"
                     value={convYards}
                     onChange={(e) => {
-                      const raw = e.target.value;
+                      const raw = e.target.value.replace(/,/g, ".");
                       setConvYards(raw);
                       const v = parseFloat(raw);
                       if (!Number.isNaN(v)) {
@@ -401,11 +404,11 @@ export function ParameterPanel({
                 <div className="space-y-0.5">
                   <Label className="text-[10px] text-slate-500">Mét (m)</Label>
                   <Input
-                    type="number"
-                    step={0.1}
+                    type="text"
+                    inputMode="decimal"
                     value={convMeters}
                     onChange={(e) => {
-                      const raw = e.target.value;
+                      const raw = e.target.value.replace(/,/g, ".");
                       setConvMeters(raw);
                       const v = parseFloat(raw);
                       if (!Number.isNaN(v)) {
@@ -835,54 +838,6 @@ export function ParameterPanel({
             ))}
           </div>
         )}
-
-        <Separator />
-
-        {/* Realtime Mathematical Formulas Card */}
-        <div className="rounded-xl border border-indigo-200/80 bg-indigo-50/40 p-3.5 space-y-3">
-          <div className="flex items-center justify-between">
-            <div className="flex items-center gap-1.5">
-              <Calculator className="size-3.5 text-[#4F46E5]" />
-              <h3 className="text-xs font-semibold text-[#0F172A]">
-                Công thức tính Realtime (Live Math)
-              </h3>
-            </div>
-            <span className="rounded bg-white px-1.5 py-0.5 font-mono text-[10px] font-semibold text-[#4F46E5] border border-indigo-200">
-              Size {baseSize}
-            </span>
-          </div>
-
-          <div className="space-y-2.5">
-            {formulas.map((f) => (
-              <div
-                key={f.id}
-                className="rounded-lg border border-indigo-100 bg-white px-2.5 py-2 shadow-2xs"
-              >
-                <div className="flex items-center justify-between gap-2">
-                  <span className="font-mono text-[11px] font-bold text-[#4F46E5]">
-                    {f.symbol}
-                  </span>
-                  <span className="font-mono text-xs font-bold text-[#0F172A] tabular-nums">
-                    {f.displayValue ?? `${f.valueCm.toFixed(2)} cm`}
-                  </span>
-                </div>
-                <p className="mt-0.5 text-[10px] font-medium text-slate-600">
-                  {f.label}
-                </p>
-                <div className="mt-1 flex items-center justify-between gap-2 border-t border-slate-100 pt-1 font-mono text-[10px] text-slate-400">
-                  <span className="truncate" title={`${f.expression} = ${f.substitution}`}>
-                    = {f.substitution}
-                  </span>
-                  {!f.displayValue && (
-                    <span className="shrink-0 text-slate-500">
-                      {f.valueMm.toFixed(2)} mm
-                    </span>
-                  )}
-                </div>
-              </div>
-            ))}
-          </div>
-        </div>
       </div>
     </aside>
   );

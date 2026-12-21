@@ -59,7 +59,7 @@ import { UserNavMenu } from "@/components/auth/UserNavMenu";
 import { Logo } from "@/components/brand/Logo";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
+import { DecimalInput } from "@/components/ui/decimal-input";
 import { cn } from "@/lib/utils";
 
 type MeasureMode = "straight" | "curve";
@@ -261,6 +261,16 @@ export function SpecAuditWorkspace() {
     try {
       const text = await file.text();
       const res = parseDxfPatternFile(text, file.name);
+      const basePieceCount =
+        res.dataset.piecesBySize[res.dataset.baseSize]?.length ?? 0;
+
+      if (basePieceCount === 0 || res.pieces.length === 0) {
+        setStatusNotice(
+          `Không tìm thấy mảnh rập khép kín nào trong file "${file.name}". Vui lòng kiểm tra file xuất ở định dạng ASCII DXF (AAMA / ASTM / Gerber / Optitex / AutoCAD).`
+        );
+        return;
+      }
+
       setDataset(res.dataset);
       setPreviewSize(res.dataset.baseSize);
       setPendingStart(null);
@@ -315,10 +325,14 @@ export function SpecAuditWorkspace() {
       }
 
       setStatusNotice(
-        `Đã tải rập DXF "${file.name}" (${res.dataset.piecesBySize[res.dataset.baseSize]?.length ?? 0} mảnh × ${res.sizes.length} size: ${res.sizes.join(", ")} • đơn vị ${res.detectedUnit}).`
+        `Đã tải rập DXF "${file.name}" (${basePieceCount} mảnh × ${res.sizes.length} size: ${res.sizes.join(", ")} • đơn vị ${res.detectedUnit}).`
       );
-    } catch {
-      setStatusNotice("Không thể đọc file DXF. Vui lòng kiểm tra định dạng AAMA/ASTM/AutoCAD DXF.");
+    } catch (err) {
+      setStatusNotice(
+        err instanceof Error
+          ? err.message
+          : "Không thể đọc file DXF. Vui lòng kiểm tra định dạng ASCII AAMA/ASTM/AutoCAD DXF."
+      );
     }
   };
 
@@ -675,7 +689,7 @@ export function SpecAuditWorkspace() {
       <input
         ref={dxfInputRef}
         type="file"
-        accept=".dxf"
+        accept=".dxf,.DXF"
         className="hidden"
         onChange={(e) => {
           void handleUploadDxf(e.target.files?.[0]);
@@ -1307,14 +1321,14 @@ export function SpecAuditWorkspace() {
             <div className="flex flex-wrap items-center gap-2">
               <label className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-slate-700">
                 Dung sai mặc định (±cm):
-                <Input
-                  type="number"
+                <DecimalInput
                   step={0.1}
                   min={0}
                   max={5}
+                  maxDecimals={2}
                   value={defaultToleranceCm}
-                  onChange={(e) => {
-                    const nextTol = Math.max(0, parseFloat(e.target.value) || 0);
+                  onValueChange={(next) => {
+                    const nextTol = Math.max(0, next);
                     setDefaultToleranceCm(nextTol);
                     setRows((prev) =>
                       prev.map((r) => ({ ...r, toleranceCm: nextTol }))
@@ -1479,14 +1493,14 @@ export function SpecAuditWorkspace() {
                         className="border-r border-slate-200 px-1.5 py-2 text-center align-middle"
                         onClick={(e) => e.stopPropagation()}
                       >
-                        <Input
-                          type="number"
+                        <DecimalInput
                           step={0.1}
                           min={0}
                           max={5}
+                          maxDecimals={2}
                           value={row.toleranceCm}
-                          onChange={(e) => {
-                            const val = Math.max(0, parseFloat(e.target.value) || 0);
+                          onValueChange={(next) => {
+                            const val = Math.max(0, next);
                             setRows((prev) =>
                               prev.map((r) =>
                                 r.id === row.id ? { ...r, toleranceCm: val } : r
@@ -1503,15 +1517,14 @@ export function SpecAuditWorkspace() {
                           className="border-r border-slate-200 px-1.5 py-2 text-center align-middle"
                           onClick={(e) => e.stopPropagation()}
                         >
-                          <Input
-                            type="number"
+                          <DecimalInput
                             step={0.5}
+                            maxDecimals={2}
                             value={row.extraAddCm}
-                            onChange={(e) => {
-                              const val = parseFloat(e.target.value) || 0;
+                            onValueChange={(next) => {
                               setRows((prev) =>
                                 prev.map((r) =>
-                                  r.id === row.id ? { ...r, extraAddCm: val } : r
+                                  r.id === row.id ? { ...r, extraAddCm: next } : r
                                 )
                               );
                             }}

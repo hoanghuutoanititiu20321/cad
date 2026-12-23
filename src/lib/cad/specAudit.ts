@@ -15,7 +15,7 @@
 
 import * as XLSX from "xlsx";
 import { parseUniversalDxf } from "./dxfParser";
-import { roundCm, roundMm, samplePathPoints } from "./math";
+import { computeBoundingBoxFromPoints, roundCm, roundMm, samplePathPoints } from "./math";
 import type { BoundingBox, NestedGradingResult, Point2D, SizeCode } from "./types";
 
 export type AuditUnit = "cm" | "in";
@@ -29,13 +29,18 @@ export interface MeasurementSegmentRef {
   /** Normalized perimeter parameter [0..1) on source polygon (fallback when vertex counts differ across sizes) */
   tA: number;
   tB: number;
-  /** Exact vertex indices on base polygon (locked 1-to-1 when graded DXF shares vertex topology!) */
+  /** Exact vertex indices on base polygon */
   vIdxA: number;
   vIdxB: number;
+  /** Exact edge index + fraction [0..1] along edge (prevents mid-edge clicks from jumping to corners!) */
+  edgeIdxA?: number;
+  edgeFracA?: number;
+  edgeIdxB?: number;
+  edgeFracB?: number;
   /** Exact coordinates on base size (mm) for visual overlay */
   basePtA: Point2D;
   basePtB: Point2D;
-  /** Whether curve arc goes forward (vIdxA -> vIdxB) or reverse around closed ring */
+  /** Whether curve arc goes forward (A -> B) or reverse around closed ring */
   curveDir: 1 | -1;
 }
 
@@ -76,6 +81,9 @@ export interface AuditPieceGeometry {
   cutPolyMm: Point2D[];
   sewPolyMm: Point2D[];
   internalPolysMm: Point2D[][];
+  /** Optional center-fold axis when user unfolds this piece symmetrically */
+  foldAxisMm?: { start: Point2D; end: Point2D };
+  isUnfolded?: boolean;
   bboxMm: BoundingBox;
   widthCm: number;
   heightCm: number;
@@ -278,19 +286,36 @@ export function samplePointOnClosedPoly(poly: Point2D[], tNorm: number): Point2D
 }
 
 /**
- * Project a clicked point onto the nearest vertex or edge of a closed polygon, returning both
- * exact vertex index and normalized perimeter parameter `t` in [0..1).
+ * Project a clicked point onto the nearest vertex or edge of a closed polygon, returning
+ * exact edge index + fractional position `edgeFrac` in [0..1] (NEVER jumps mid-edge clicks to corners!),
+ * PLUS optional magnetic horizontal/vertical Ortho alignment against `orthoAnchor`!
  */
 export function snapClickToClosedPoly(
   poly: Point2D[],
-  clickPt: Point2D
-): { snappedPt: Point2D; vertexIdx: number; tNorm: number; distMm: number } {
+  clickPt: Point2D,
+  orthoAnchor?: Point2D | null,
+  forceOrtho = false
+): {
+  snappedPt: Point2D;
+  vertexIdx: number;
+  edgeIdx: number;
+  edgeFrac: number;
+  tNorm: number;
+  distMm: number;
+  orthoAxis?: "v" | "h";
+} {
   const n = poly.length;
   if (n === 0) {
-    return { snappedPt: clickPt, vertexIdx: 0, tNorm: 0, distMm: Infinity };
+    return {
+      snappedPt: clickPt,
+      vertexIdx: 0,
+      edgeIdx: 0,
+      edgeFrac: 0,
+      tNorm: 0,
+      distMm: Infinity,
+    };
   }
 
-  // First check exact vertex snap (within 10 mm feels great on CAD screens!)
   let bestVertIdx = 0;
   let bestVertDist = Infinity;
   const cumLen: number[] = [0];
@@ -305,11 +330,96 @@ export function snapClickToClosedPoly(
   }
   const totalPerim = Math.max(1e-6, cumLen[n]);
 
-  // Also check nearest point along any edge
+  // Optional magnetic vertical / horizontal alignment with orthoAnchor (ideal for Body Length, Sleeve Length, Chest!)
+  if (orthoAnchor) {
+    const dxToAnchor = Math.abs(clickPt.x - orthoAnchor.x);
+    const dyToAnchor = Math.abs(clickPt.y - orthoAnchor.y);
+    const orthoTol = forceOrtho ? Infinity : 18;
+    let tryAxis: "v" | "h" | null = null;
+    if (forceOrtho) {
+      tryAxis = dyToAnchor >= dxToAnchor ? "v" : "h";
+    } else if (dxToAnchor <= orthoTol && dyToAnchor > 15) {
+      tryAxis = "v";
+    } else if (dyToAnchor <= orthoTol && dxToAnchor > 15) {
+      tryAxis = "h";
+    }
+
+    if (tryAxis) {
+      let bestOrtho: {
+        pt: Point2D;
+        edgeIdx: number;
+        edgeFrac: number;
+        distAlong: number;
+        distToClick: number;
+      } | null = null;
+
+      for (let i = 0; i < n; i++) {
+        const a = poly[i];
+        const b = poly[(i + 1) % n];
+        const segLen = Math.hypot(b.x - a.x, b.y - a.y);
+        if (segLen < 1e-6) continue;
+
+        if (tryAxis === "v") {
+          const minX = Math.min(a.x, b.x);
+          const maxX = Math.max(a.x, b.x);
+          if (orthoAnchor.x < minX - 1e-4 || orthoAnchor.x > maxX + 1e-4) continue;
+          const dx = b.x - a.x;
+          if (Math.abs(dx) < 1e-5) continue;
+          const f = Math.max(0, Math.min(1, (orthoAnchor.x - a.x) / dx));
+          const py = a.y + f * (b.y - a.y);
+          if (Math.abs(py - orthoAnchor.y) < 8) continue; // skip anchor's own edge
+          const dClick = Math.hypot(clickPt.x - orthoAnchor.x, clickPt.y - py);
+          if (!bestOrtho || dClick < bestOrtho.distToClick) {
+            bestOrtho = {
+              pt: { x: roundMm(orthoAnchor.x), y: roundMm(py) },
+              edgeIdx: i,
+              edgeFrac: f,
+              distAlong: cumLen[i] + f * segLen,
+              distToClick: dClick,
+            };
+          }
+        } else {
+          const minY = Math.min(a.y, b.y);
+          const maxY = Math.max(a.y, b.y);
+          if (orthoAnchor.y < minY - 1e-4 || orthoAnchor.y > maxY + 1e-4) continue;
+          const dy = b.y - a.y;
+          if (Math.abs(dy) < 1e-5) continue;
+          const f = Math.max(0, Math.min(1, (orthoAnchor.y - a.y) / dy));
+          const px = a.x + f * (b.x - a.x);
+          if (Math.abs(px - orthoAnchor.x) < 8) continue;
+          const dClick = Math.hypot(clickPt.x - px, clickPt.y - orthoAnchor.y);
+          if (!bestOrtho || dClick < bestOrtho.distToClick) {
+            bestOrtho = {
+              pt: { x: roundMm(px), y: roundMm(orthoAnchor.y) },
+              edgeIdx: i,
+              edgeFrac: f,
+              distAlong: cumLen[i] + f * segLen,
+              distToClick: dClick,
+            };
+          }
+        }
+      }
+
+      if (bestOrtho && (forceOrtho || bestOrtho.distToClick <= 36)) {
+        return {
+          snappedPt: bestOrtho.pt,
+          vertexIdx: bestOrtho.edgeFrac < 0.5 ? bestOrtho.edgeIdx : (bestOrtho.edgeIdx + 1) % n,
+          edgeIdx: bestOrtho.edgeIdx,
+          edgeFrac: bestOrtho.edgeFrac,
+          tNorm: bestOrtho.distAlong / totalPerim,
+          distMm: bestOrtho.distToClick,
+          orthoAxis: tryAxis,
+        };
+      }
+    }
+  }
+
+  // Exact projection onto nearest edge
   let bestEdgePt = poly[bestVertIdx];
   let bestEdgeDist = bestVertDist;
   let bestEdgeDistAlong = cumLen[bestVertIdx];
-  let bestEdgeVIdx = bestVertIdx;
+  let bestEdgeIdx = bestVertIdx;
+  let bestEdgeFrac = 0;
 
   for (let i = 0; i < n; i++) {
     const a = poly[i];
@@ -328,15 +438,18 @@ export function snapClickToClosedPoly(
       bestEdgeDist = dist;
       bestEdgePt = { x: roundMm(px), y: roundMm(py) };
       bestEdgeDistAlong = cumLen[i] + f * Math.sqrt(lenSq);
-      bestEdgeVIdx = f < 0.5 ? i : (i + 1) % n;
+      bestEdgeIdx = i;
+      bestEdgeFrac = f;
     }
   }
 
-  // Prefer crisp corner vertex snap when click is within 8mm of vertex
-  if (bestVertDist <= 8) {
+  // Crisp magnetic corner snap ONLY when click is genuinely right on a corner (<= 6 mm)
+  if (bestVertDist <= 6) {
     return {
       snappedPt: poly[bestVertIdx],
       vertexIdx: bestVertIdx,
+      edgeIdx: bestVertIdx,
+      edgeFrac: 0,
       tNorm: cumLen[bestVertIdx] / totalPerim,
       distMm: bestVertDist,
     };
@@ -344,14 +457,39 @@ export function snapClickToClosedPoly(
 
   return {
     snappedPt: bestEdgePt,
-    vertexIdx: bestEdgeVIdx,
+    vertexIdx: bestEdgeFrac < 0.5 ? bestEdgeIdx : (bestEdgeIdx + 1) % n,
+    edgeIdx: bestEdgeIdx,
+    edgeFrac: bestEdgeFrac,
     tNorm: bestEdgeDistAlong / totalPerim,
     distMm: bestEdgeDist,
   };
 }
 
 /**
- * Measure a single segment (straight or curve along sew/cut line) on a specific piece polygon (returns cm)
+ * Evaluate exact point & perimeter distance along a polygon given `(edgeIdx, edgeFrac)` when topology matches.
+ */
+function evalPointOnPolyByEdge(
+  poly: Point2D[],
+  cumLen: number[],
+  edgeIdx: number,
+  edgeFrac: number
+): { pt: Point2D; distAlong: number } {
+  const n = poly.length;
+  const idx = ((edgeIdx % n) + n) % n;
+  const a = poly[idx];
+  const b = poly[(idx + 1) % n];
+  const f = Math.max(0, Math.min(1, edgeFrac));
+  const segLen = Math.hypot(b.x - a.x, b.y - a.y);
+  return {
+    pt: { x: roundMm(a.x + (b.x - a.x) * f), y: roundMm(a.y + (b.y - a.y) * f) },
+    distAlong: cumLen[idx] + f * segLen,
+  };
+}
+
+/**
+ * Measure a single segment (straight or curve along sew/cut line) on a specific piece polygon (returns cm).
+ * Uses exact proportional edge interpolation `(edgeIdx, edgeFrac)` so mid-edge measurements (e.g. Body Length,
+ * Sleeve Length) NEVER jump to corner vertices across ANY graded size!
  */
 export function measureSegmentOnPieceCm(
   piece: AuditPieceGeometry,
@@ -367,6 +505,13 @@ export function measureSegmentOnPieceCm(
     return { valueCm: 0, ptA: seg.basePtA, ptB: seg.basePtB };
   }
 
+  const cumLen: number[] = [0];
+  for (let i = 0; i < n; i++) {
+    const nxt = poly[(i + 1) % n];
+    cumLen.push(cumLen[i] + Math.hypot(nxt.x - poly[i].x, nxt.y - poly[i].y));
+  }
+  const totalPerim = Math.max(1e-6, cumLen[n]);
+
   const sameTopology =
     baseVertexCount !== undefined &&
     baseVertexCount === n &&
@@ -375,38 +520,257 @@ export function measureSegmentOnPieceCm(
     seg.vIdxB >= 0 &&
     seg.vIdxB < n;
 
-  // Compute points A and B
-  const ptA = sameTopology
-    ? poly[seg.vIdxA]
-    : samplePointOnClosedPoly(poly, seg.tA);
-  const ptB = sameTopology
-    ? poly[seg.vIdxB]
-    : samplePointOnClosedPoly(poly, seg.tB);
+  let ptA: Point2D;
+  let ptB: Point2D;
+  let distAlongA: number;
+  let distAlongB: number;
+
+  if (
+    sameTopology &&
+    seg.edgeIdxA !== undefined &&
+    seg.edgeFracA !== undefined &&
+    seg.edgeIdxB !== undefined &&
+    seg.edgeFracB !== undefined
+  ) {
+    const evalA = evalPointOnPolyByEdge(poly, cumLen, seg.edgeIdxA, seg.edgeFracA);
+    const evalB = evalPointOnPolyByEdge(poly, cumLen, seg.edgeIdxB, seg.edgeFracB);
+    ptA = evalA.pt;
+    ptB = evalB.pt;
+    distAlongA = evalA.distAlong;
+    distAlongB = evalB.distAlong;
+  } else {
+    ptA = samplePointOnClosedPoly(poly, seg.tA);
+    ptB = samplePointOnClosedPoly(poly, seg.tB);
+    distAlongA = (((seg.tA % 1) + 1) % 1) * totalPerim;
+    distAlongB = (((seg.tB % 1) + 1) % 1) * totalPerim;
+  }
 
   if (seg.mode === "straight") {
     const distMm = Math.hypot(ptB.x - ptA.x, ptB.y - ptA.y);
     return { valueCm: roundCm(distMm / 10, 2), ptA, ptB };
   }
 
-  // Curve length along contour
-  const totalPerim = polygonPerimeterMm(poly);
-  if (sameTopology) {
-    let fwdLen = 0;
-    let cur = seg.vIdxA;
-    for (let step = 0; step < n; step++) {
-      if (cur === seg.vIdxB) break;
-      const nxt = (cur + 1) % n;
-      fwdLen += Math.hypot(poly[nxt].x - poly[cur].x, poly[nxt].y - poly[cur].y);
-      cur = nxt;
+  // Exact curved arc length along perimeter (supports sub-edge start/end!)
+  const fwdMm = (((distAlongB - distAlongA) % totalPerim) + totalPerim) % totalPerim;
+  const revMm = Math.max(0, totalPerim - fwdMm);
+  const arcMm = seg.curveDir === 1 ? fwdMm : revMm;
+  return { valueCm: roundCm(arcMm / 10, 2), ptA, ptB };
+}
+
+/**
+ * Auto-detect whether a half-pattern piece's straight vertical fold seam sits on its LEFT (`minX`) or RIGHT (`maxX`).
+ */
+export function detectBestFoldSide(poly: Point2D[]): "left" | "right" {
+  if (poly.length < 3) return "left";
+  const bb = computeBoundingBoxFromPoints(poly);
+  const tol = Math.max(3, bb.width * 0.025);
+  let leftLen = 0;
+  let rightLen = 0;
+  for (let i = 0; i < poly.length; i++) {
+    const a = poly[i];
+    const b = poly[(i + 1) % poly.length];
+    const dy = Math.abs(b.y - a.y);
+    const dx = Math.abs(b.x - a.x);
+    if (dy <= dx * 1.5) continue;
+    if (Math.abs(a.x - bb.minX) <= tol && Math.abs(b.x - bb.minX) <= tol) {
+      leftLen += Math.hypot(dx, dy);
     }
-    const revLen = Math.max(0, totalPerim - fwdLen);
-    const arcMm = seg.curveDir === 1 ? fwdLen : revLen;
-    return { valueCm: roundCm(arcMm / 10, 2), ptA, ptB };
+    if (Math.abs(a.x - bb.maxX) <= tol && Math.abs(b.x - bb.maxX) <= tol) {
+      rightLen += Math.hypot(dx, dy);
+    }
+  }
+  return rightLen > leftLen * 1.1 ? "right" : "left";
+}
+
+/**
+ * Construct a single watertight, full-width closed polygon by unfolding a half-pattern cleanly across `side` (`left` = minX, `right` = maxX).
+ * Preserves full interactive snapping & measuring across BOTH halves of the unfolded piece!
+ */
+export function unfoldClosedPolygon(
+  poly: Point2D[],
+  side: "left" | "right"
+): { unfolded: Point2D[]; foldAxis: { start: Point2D; end: Point2D } } {
+  const n = poly.length;
+  if (n < 3) {
+    const p0 = poly[0] ?? { x: 0, y: 0 };
+    return { unfolded: poly, foldAxis: { start: p0, end: p0 } };
+  }
+  const bb = computeBoundingBoxFromPoints(poly);
+  const foldX = side === "left" ? bb.minX : bb.maxX;
+  const tol = Math.max(3.5, bb.width * 0.025);
+  const isOnFold = (p: Point2D) => Math.abs(p.x - foldX) <= tol;
+
+  // Locate the contiguous outer chain (all vertices NOT strictly interior to the fold edge!)
+  const onFlags = poly.map(isOnFold);
+  const offCount = onFlags.filter((f) => !f).length;
+
+  let outerChain: Point2D[] = [];
+  if (offCount === 0) {
+    return {
+      unfolded: poly,
+      foldAxis: { start: { x: foldX, y: bb.minY }, end: { x: foldX, y: bb.maxY } },
+    };
   }
 
-  const fwdFrac = (((seg.tB - seg.tA) % 1) + 1) % 1;
-  const frac = seg.curveDir === 1 ? fwdFrac : 1 - fwdFrac;
-  return { valueCm: roundCm((frac * totalPerim) / 10, 2), ptA, ptB };
+  // Find index of a vertex ON the fold whose NEXT vertex is OFF the fold (start of outer chain!)
+  let startIdx = -1;
+  for (let i = 0; i < n; i++) {
+    if (onFlags[i] && !onFlags[(i + 1) % n]) {
+      startIdx = i;
+      break;
+    }
+  }
+
+  if (startIdx >= 0) {
+    outerChain.push({ x: roundMm(foldX), y: poly[startIdx].y });
+    let cur = (startIdx + 1) % n;
+    let steps = 0;
+    while (steps < n && !onFlags[cur]) {
+      outerChain.push(poly[cur]);
+      cur = (cur + 1) % n;
+      steps++;
+    }
+    outerChain.push({ x: roundMm(foldX), y: poly[cur].y });
+  } else {
+    // Fallback when only 1 vertex touches foldX: start at the closest vertex to foldX
+    let bestIdx = 0;
+    let bestD = Infinity;
+    for (let i = 0; i < n; i++) {
+      const d = Math.abs(poly[i].x - foldX);
+      if (d < bestD) {
+        bestD = d;
+        bestIdx = i;
+      }
+    }
+    outerChain = [{ x: roundMm(foldX), y: poly[bestIdx].y }];
+    for (let s = 1; s < n; s++) {
+      outerChain.push(poly[(bestIdx + s) % n]);
+    }
+    outerChain.push({ x: roundMm(foldX), y: poly[bestIdx].y });
+  }
+
+  const interiorOuter = outerChain.slice(1, -1);
+  const mirroredBack = [...interiorOuter].reverse().map((p) => ({
+    x: roundMm(2 * foldX - p.x),
+    y: p.y,
+  }));
+
+  const unfolded = [...outerChain, ...mirroredBack];
+  const startPt = outerChain[0];
+  const endPt = outerChain[outerChain.length - 1];
+  const minFoldY = Math.min(startPt.y, endPt.y);
+  const maxFoldY = Math.max(startPt.y, endPt.y);
+
+  return {
+    unfolded,
+    foldAxis: {
+      start: { x: roundMm(foldX), y: roundMm(minFoldY) },
+      end: { x: roundMm(foldX), y: roundMm(maxFoldY) },
+    },
+  };
+}
+
+/**
+ * Unfold ONLY the user-selected piece(s) in `unfoldedPieces` across ALL sizes AND auto-reflow
+ * all pieces cleanly with generous non-overlapping spacing so NO pieces ever collide!
+ */
+export function applySelectableUnfoldToDataset(
+  dataset: AuditPatternDataset,
+  unfoldedPieces: Record<string, "left" | "right">
+): AuditPatternDataset {
+  const keys = Object.keys(unfoldedPieces);
+  if (keys.length === 0) return dataset;
+
+  // Step 1: Unfold selected pieces across all sizes
+  const rawBySize: Record<SizeCode, AuditPieceGeometry[]> = {};
+  for (const sz of dataset.sizes) {
+    rawBySize[sz] = (dataset.piecesBySize[sz] ?? []).map((pc) => {
+      const side = unfoldedPieces[pc.pieceKey];
+      if (!side) return pc;
+
+      const sewRes = unfoldClosedPolygon(pc.sewPolyMm, side);
+      const cutRes = unfoldClosedPolygon(pc.cutPolyMm, side);
+      const foldX = sewRes.foldAxis.start.x;
+      const mirroredInternals = pc.internalPolysMm.map((ip) =>
+        ip.map((p) => ({ x: roundMm(2 * foldX - p.x), y: p.y }))
+      );
+      const nextBbox = computeBoundingBoxFromPoints(cutRes.unfolded);
+
+      return {
+        ...pc,
+        cutPolyMm: cutRes.unfolded,
+        sewPolyMm: sewRes.unfolded,
+        internalPolysMm: [...pc.internalPolysMm, ...mirroredInternals],
+        foldAxisMm: sewRes.foldAxis,
+        isUnfolded: true,
+        bboxMm: nextBbox,
+        widthCm: roundCm(nextBbox.width / 10, 2),
+        heightCm: roundCm(nextBbox.height / 10, 2),
+        perimeterCm: roundCm(polygonPerimeterMm(sewRes.unfolded) / 10, 2),
+      };
+    });
+  }
+
+  // Step 2: Smart collision-free shelf reflow on Base Size (preserving visual row/column flow!)
+  const baseList = rawBySize[dataset.baseSize] ?? Object.values(rawBySize)[0] ?? [];
+  const totalBaseWidth = baseList.reduce((s, p) => s + p.bboxMm.width, 0);
+  const maxRowW = Math.max(1800, Math.min(3200, totalBaseWidth * 0.56));
+  const gapX = 115;
+  const gapY = 125;
+
+  const offsetsByKey = new Map<string, { dx: number; dy: number }>();
+  let curX = 0;
+  let curY = 0;
+  let rowMaxH = 0;
+
+  for (const bp of baseList) {
+    if (curX > 0 && curX + bp.bboxMm.width > maxRowW) {
+      curX = 0;
+      curY += rowMaxH + gapY;
+      rowMaxH = 0;
+    }
+    offsetsByKey.set(bp.pieceKey, {
+      dx: roundMm(curX - bp.bboxMm.minX),
+      dy: roundMm(curY - bp.bboxMm.minY),
+    });
+    curX += bp.bboxMm.width + gapX;
+    if (bp.bboxMm.height > rowMaxH) rowMaxH = bp.bboxMm.height;
+  }
+
+  const reflowedBySize: Record<SizeCode, AuditPieceGeometry[]> = {};
+  for (const sz of dataset.sizes) {
+    reflowedBySize[sz] = (rawBySize[sz] ?? []).map((pc) => {
+      const off = offsetsByKey.get(pc.pieceKey);
+      if (!off) return pc;
+      const shift = (pts: Point2D[]) =>
+        pts.map((p) => ({ x: roundMm(p.x + off.dx), y: roundMm(p.y + off.dy) }));
+      const nextCut = shift(pc.cutPolyMm);
+      const nextSew = shift(pc.sewPolyMm);
+      return {
+        ...pc,
+        cutPolyMm: nextCut,
+        sewPolyMm: nextSew,
+        internalPolysMm: pc.internalPolysMm.map(shift),
+        foldAxisMm: pc.foldAxisMm
+          ? {
+              start: { x: roundMm(pc.foldAxisMm.start.x + off.dx), y: roundMm(pc.foldAxisMm.start.y + off.dy) },
+              end: { x: roundMm(pc.foldAxisMm.end.x + off.dx), y: roundMm(pc.foldAxisMm.end.y + off.dy) },
+            }
+          : undefined,
+        bboxMm: computeBoundingBoxFromPoints(nextCut),
+      };
+    });
+  }
+
+  const allBasePts = (reflowedBySize[dataset.baseSize] ?? []).flatMap((p) => p.cutPolyMm);
+  const nextBaseBbox =
+    allBasePts.length > 0 ? computeBoundingBoxFromPoints(allBasePts) : dataset.baseBboxMm;
+
+  return {
+    ...dataset,
+    piecesBySize: reflowedBySize,
+    baseBboxMm: nextBaseBbox,
+  };
 }
 
 /**

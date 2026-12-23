@@ -776,7 +776,6 @@ export function GarmentViewer3D({
       <input
         ref={dxf3dInputRef}
         type="file"
-        accept=".dxf"
         className="hidden"
         onChange={(e) => {
           void handleUploadDxfTo3D(e.target.files?.[0]);

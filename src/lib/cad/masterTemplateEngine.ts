@@ -198,6 +198,23 @@ function classifySpecRow(pomName: string): {
     .replace(/[\u0300-\u036f]/g, "")
     .replace(/đ/g, "d");
 
+  // Check trim / waistband height / yoke / pocket specs BEFORE generic waist/length keywords!
+  if (
+    /waist\s*band|waistband|ban\s*cap|cao\s*cap|cap\s*lung|yoke|do\s*sau|pocket|tui|belt\s*loop|dia\s*quan|zipper|j[\s-]*stitch/.test(
+      n
+    )
+  ) {
+    const isHeightOrLen = /height|len|dai|cao|depth|sau/.test(n);
+    return {
+      axis: isHeightOrLen ? "y" : "x",
+      scope: "trim",
+      shortLabel: /yoke|do\s*sau/.test(n)
+        ? "Đô sau"
+        : /waist\s*band|waistband|cap/.test(n)
+          ? "Bản cạp"
+          : "Chi tiết phụ",
+    };
+  }
   if (/sleeve\s*len|dai\s*tay/.test(n)) {
     return { axis: "y", scope: "sleeve", shortLabel: "Dài tay" };
   }
@@ -216,22 +233,42 @@ function classifySpecRow(pomName: string): {
   if (/shoulder|vai/.test(n)) {
     return { axis: "x", scope: "body", shortLabel: "Ngang vai" };
   }
-  if (/hem|bottom\s*open|sweep|lai|ong/.test(n)) {
+  if (/hem|bottom\s*open|leg\s*open|sweep|lai|ong/.test(n)) {
     return { axis: "x", scope: "body", shortLabel: "Rộng lai/ống" };
   }
-  if (/thigh|dui|knee|goi/.test(n)) {
+  if (/thigh|dui|knee|goi|calf|bap\s*chan/.test(n)) {
     return { axis: "x", scope: "body", shortLabel: "Đùi/Gối" };
   }
-  if (/body\s*len|hps|hsp|cb\s*len|length|dai\s*ao|dai\s*quan|outseam|inseam|dai\s*vay|dai\s*dam/.test(n)) {
+  if (/body\s*len|hps|hsp|cb\s*len|length|dai\s*ao|dai\s*quan|outseam|inseam|suon\s*ngoai|suon\s*trong|dai\s*vay|dai\s*dam|rise|ha\s*day/.test(n)) {
     return { axis: "y", scope: "body", shortLabel: "Dài thân" };
   }
   if (/armhole|vong\s*nach|ha\s*nach/.test(n)) {
     return { axis: "y", scope: "body", shortLabel: "Vòng nách" };
   }
-  if (/collar|neck|co\s*ao|rib|cap/.test(n)) {
+  if (/collar|neck|co\s*ao|rib/.test(n)) {
     return { axis: "x", scope: "trim", shortLabel: "Cổ/Bo" };
   }
   return null;
+}
+
+/**
+ * Detect whether a Master Pattern piece is laid out HORIZONTALLY (length along X, width along Y —
+ * standard for Gerber AccuMark / Optitex / Lectra exports!) vs VERTICALLY (length along Y, width along X).
+ */
+export function isMasterPieceHorizontal(piece: StoredMasterPiece): boolean {
+  if (piece.grainlineMm) {
+    const dx = Math.abs(piece.grainlineMm.end.x - piece.grainlineMm.start.x);
+    const dy = Math.abs(piece.grainlineMm.end.y - piece.grainlineMm.start.y);
+    if (Math.hypot(dx, dy) >= 8) {
+      return dx > dy;
+    }
+  }
+  // Fallback when grainline is absent: long body/sleeve pieces whose width > height * 1.15 are horizontal
+  if (piece.zone === "body" || piece.zone === "sleeve") {
+    const bb = computeBoundingBoxFromPoints(piece.cutPolyMm);
+    return bb.width > bb.height * 1.15;
+  }
+  return false;
 }
 
 /**
@@ -320,8 +357,11 @@ export function buildMasterTemplateDraftFromUpload(
 
   if (specFields.length === 0) {
     const defaultBodyScope: MasterSpecScope = bodyPieces.length > 0 ? "body" : "all";
-    const estWidthCm = roundCm(Math.max(20, (bodyBbox.width / 10) * 2), 1);
-    const estLenCm = roundCm(Math.max(25, bodyBbox.height / 10), 1);
+    const bodyIsHoriz = primaryBody ? isMasterPieceHorizontal(primaryBody) : false;
+    const rawBodySpanW = bodyIsHoriz ? bodyBbox.height : bodyBbox.width;
+    const rawBodySpanL = bodyIsHoriz ? bodyBbox.width : bodyBbox.height;
+    const estWidthCm = roundCm(Math.max(20, (rawBodySpanW / 10) * 2), 1);
+    const estLenCm = roundCm(Math.max(25, rawBodySpanL / 10), 1);
     specFields.push(
       {
         key: "body_width",
@@ -348,9 +388,12 @@ export function buildMasterTemplateDraftFromUpload(
         unit: "cm",
       }
     );
-    if (hasSleeve && sleeveBbox && bodyPieces.length > 0) {
-      const estSlvLen = roundCm(Math.max(15, sleeveBbox.height / 10), 1);
-      const estSlvW = roundCm(Math.max(15, sleeveBbox.width / 10), 1);
+    if (hasSleeve && sleeveBbox && primarySleeve && bodyPieces.length > 0) {
+      const slvIsHoriz = isMasterPieceHorizontal(primarySleeve);
+      const rawSlvL = slvIsHoriz ? sleeveBbox.width : sleeveBbox.height;
+      const rawSlvW = slvIsHoriz ? sleeveBbox.height : sleeveBbox.width;
+      const estSlvLen = roundCm(Math.max(15, rawSlvL / 10), 1);
+      const estSlvW = roundCm(Math.max(15, rawSlvW / 10), 1);
       specFields.push(
         {
           key: "sleeve_length",
@@ -482,22 +525,53 @@ function polyAreaMm2(pts: Point2D[]): number {
 }
 
 /**
- * Compute per-zone (body/sleeve/trim) X & Y parametric scale multipliers from current customer params vs base defaults.
+ * Detect anatomical position uNorm in [0..1] along the garment length axis (0 = top/waist, 1 = bottom/hem)
+ * for regional width sliders (Waist, Hip, Thigh, Knee, Calf, Hem, Chest, Shoulder).
  */
-function computeZoneScaleMultipliers(
+function detectBodyWidthStationU(label: string): number | null {
+  const n = label
+    .toLowerCase()
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/đ/g, "d");
+  if (/waist\s*band|waistband|yoke|pocket|belt\s*loop/.test(n)) return null;
+  if (/shoulder|vai|waist|eo|lung/.test(n)) return 0.04;
+  if (/chest|bust|nguc|hip|mong|seat/.test(n)) return 0.22;
+  if (/mid\s*thigh/.test(n)) return 0.45;
+  if (/thigh|dui/.test(n)) return 0.34;
+  if (/knee|goi/.test(n)) return 0.62;
+  if (/calf|bap\s*chan/.test(n)) return 0.78;
+  if (/hem|leg\s*open|bottom\s*open|sweep|lai|ong/.test(n)) return 1.0;
+  return null;
+}
+
+interface ZoneWarpPlan {
+  /** Cross-grain width scale at normalized length position uNorm in [0..1] */
+  widthScaleAt: (uNorm: number) => number;
+  /** Along-grain length scale */
+  lengthScale: number;
+}
+
+/**
+ * Compute grainline-aware per-zone (body / sleeve / trim) width profile & length multipliers
+ * from customer params vs base defaults.
+ * - Never dilutes a changed slider with unchanged sliders!
+ * - Supports regional anatomical width profiles (e.g. Hip / Thigh / Knee / Hem sliders on trousers)!
+ */
+function computeZoneWarpPlans(
   specFields: MasterSpecField[],
   params: ParamValues
-): Record<MasterPieceZone, { sx: number; sy: number }> {
-  const accum: Record<MasterPieceZone, { xSum: number; xCnt: number; ySum: number; yCnt: number }> = {
-    body: { xSum: 0, xCnt: 0, ySum: 0, yCnt: 0 },
-    sleeve: { xSum: 0, xCnt: 0, ySum: 0, yCnt: 0 },
-    trim: { xSum: 0, xCnt: 0, ySum: 0, yCnt: 0 },
-  };
+): Record<MasterPieceZone, ZoneWarpPlan> {
+  const changedLen: Record<MasterPieceZone, number[]> = { body: [], sleeve: [], trim: [] };
+  const changedUniformW: Record<MasterPieceZone, number[]> = { body: [], sleeve: [], trim: [] };
+  const bodyStations: Array<{ u: number; ratio: number }> = [];
 
   for (const sf of specFields) {
     const cur = Number(params[sf.key] ?? sf.defaultValue);
     if (!Number.isFinite(cur) || sf.defaultValue <= 0) continue;
     const ratio = Math.max(0.55, Math.min(1.65, cur / sf.defaultValue));
+    const isChanged = Math.abs(ratio - 1) > 1e-4;
+
     const zones: MasterPieceZone[] =
       sf.scope === "all"
         ? ["body", "sleeve", "trim"]
@@ -505,38 +579,122 @@ function computeZoneScaleMultipliers(
           ? ["body", "trim"]
           : [sf.scope];
 
+    if (sf.scope === "body" && (sf.axis === "x" || sf.axis === "both")) {
+      const stationU = detectBodyWidthStationU(sf.label);
+      if (stationU !== null) {
+        bodyStations.push({ u: stationU, ratio });
+        if (isChanged) {
+          changedUniformW.trim.push(1 + (ratio - 1) * 0.65);
+        }
+        continue;
+      }
+    }
+
+    if (!isChanged) continue;
+
     for (const z of zones) {
       const weight = sf.scope === "body" && z === "trim" ? 0.65 : 1.0;
       const weightedRatio = 1 + (ratio - 1) * weight;
       if (sf.axis === "x" || sf.axis === "both") {
-        accum[z].xSum += weightedRatio;
-        accum[z].xCnt += 1;
+        changedUniformW[z].push(weightedRatio);
       }
       if (sf.axis === "y" || sf.axis === "both") {
-        accum[z].ySum += weightedRatio;
-        accum[z].yCnt += 1;
+        changedLen[z].push(weightedRatio);
       }
     }
   }
 
+  const avgOrOne = (arr: number[]) =>
+    arr.length > 0 ? arr.reduce((a, b) => a + b, 0) / arr.length : 1;
+
+  // Build smooth piecewise-smoothstep width multiplier profile along uNorm in [0..1] for body pieces
+  const sortedStations = [...bodyStations].sort((a, b) => a.u - b.u);
+  const hasAnyChangedStation = sortedStations.some((s) => Math.abs(s.ratio - 1) > 1e-4);
+  const bodyUniformW = avgOrOne(changedUniformW.body);
+
+  const bodyWidthScaleAt = (uNorm: number): number => {
+    if (!hasAnyChangedStation || sortedStations.length === 0) {
+      return bodyUniformW;
+    }
+    if (sortedStations.length === 1) {
+      return sortedStations[0].ratio * bodyUniformW;
+    }
+    const u = Math.max(0, Math.min(1, uNorm));
+    if (u <= sortedStations[0].u) {
+      return sortedStations[0].ratio * bodyUniformW;
+    }
+    const last = sortedStations[sortedStations.length - 1];
+    if (u >= last.u) {
+      return last.ratio * bodyUniformW;
+    }
+    for (let i = 0; i < sortedStations.length - 1; i++) {
+      const a = sortedStations[i];
+      const b = sortedStations[i + 1];
+      if (u >= a.u && u <= b.u) {
+        const span = Math.max(1e-4, b.u - a.u);
+        const t = (u - a.u) / span;
+        const smooth = t * t * (3 - 2 * t);
+        return (a.ratio + (b.ratio - a.ratio) * smooth) * bodyUniformW;
+      }
+    }
+    return bodyUniformW;
+  };
+
+  const bodyAvgW = hasAnyChangedStation
+    ? avgOrOne(sortedStations.filter((s) => Math.abs(s.ratio - 1) > 1e-4).map((s) => s.ratio)) *
+      bodyUniformW
+    : bodyUniformW;
+  const sleeveW =
+    changedUniformW.sleeve.length > 0
+      ? avgOrOne(changedUniformW.sleeve)
+      : 1 + (bodyAvgW - 1) * 0.5;
+  const trimW = avgOrOne(changedUniformW.trim);
+
   return {
     body: {
-      sx: accum.body.xCnt > 0 ? accum.body.xSum / accum.body.xCnt : 1,
-      sy: accum.body.yCnt > 0 ? accum.body.ySum / accum.body.yCnt : 1,
+      widthScaleAt: bodyWidthScaleAt,
+      lengthScale: avgOrOne(changedLen.body),
     },
     sleeve: {
-      sx: accum.sleeve.xCnt > 0 ? accum.sleeve.xSum / accum.sleeve.xCnt : accum.body.xCnt > 0 ? 1 + (accum.body.xSum / accum.body.xCnt - 1) * 0.5 : 1,
-      sy: accum.sleeve.yCnt > 0 ? accum.sleeve.ySum / accum.sleeve.yCnt : 1,
+      widthScaleAt: () => sleeveW,
+      lengthScale: avgOrOne(changedLen.sleeve),
     },
     trim: {
-      sx: accum.trim.xCnt > 0 ? accum.trim.xSum / accum.trim.xCnt : 1,
-      sy: accum.trim.yCnt > 0 ? accum.trim.ySum / accum.trim.yCnt : 1,
+      widthScaleAt: () => trimW,
+      lengthScale: avgOrOne(changedLen.trim),
     },
   };
 }
 
 /**
+ * Determine whether u=0 (top/waist/hip) sits at minU or maxU along the grainline by comparing
+ * cross-grain polygon span near 20% from minU vs 20% from maxU (waist/hip end is wider than hem!).
+ */
+function detectTopAtMaxU(poly: Point2D[], isHoriz: boolean, minU: number, maxU: number): boolean {
+  const spanU = maxU - minU;
+  if (spanU < 10) return false;
+  const measureBandSpan = (uTarget: number) => {
+    const band = spanU * 0.14;
+    let lo = Infinity;
+    let hi = -Infinity;
+    for (const p of poly) {
+      const u = isHoriz ? p.x : p.y;
+      const v = isHoriz ? p.y : p.x;
+      if (Math.abs(u - uTarget) <= band) {
+        if (v < lo) lo = v;
+        if (v > hi) hi = v;
+      }
+    }
+    return hi > lo ? hi - lo : 0;
+  };
+  const spanNearMin = measureBandSpan(minU + spanU * 0.22);
+  const spanNearMax = measureBandSpan(maxU - spanU * 0.22);
+  return spanNearMax > spanNearMin * 1.12;
+}
+
+/**
  * Build a complete live `NestedGradingResult` for a published Master Template with customer spec adjustments!
+ * Automatically adapts to BOTH Horizontal (Gerber/Optitex/Lectra) AND Vertical piece orientations via Grainline!
  */
 export function buildGradingFromMasterTemplate(
   master: MasterTemplateRecord,
@@ -564,20 +722,41 @@ export function buildGradingFromMasterTemplate(
         : [effectiveBaseSize];
 
   const baseIdx = Math.max(0, targetSizes.indexOf(effectiveBaseSize));
-  const zoneScales = computeZoneScaleMultipliers(master.specFields, currentParams);
+  const zonePlans = computeZoneWarpPlans(master.specFields, currentParams);
 
-  // Precompute base piece centroids so all sizes stay concentrically aligned per piece!
-  const baseAnchors = new Map<string, Point2D>();
+  // Precompute base piece orientation, grainline center & length bounds so all sizes stay concentrically aligned!
+  const baseFrameMap = new Map<
+    string,
+    {
+      isHoriz: boolean;
+      uCenter: number;
+      vCenter: number;
+      minU: number;
+      maxU: number;
+      topAtMaxU: boolean;
+    }
+  >();
+
   for (const bp of baseRawPieces) {
     const bb = computeBoundingBoxFromPoints(bp.cutPolyMm);
-    baseAnchors.set(bp.pieceKey, {
-      x: (bb.minX + bb.maxX) * 0.5,
-      y: (bb.minY + bb.maxY) * 0.5,
-    });
+    const isHoriz = isMasterPieceHorizontal(bp);
+    const minU = isHoriz ? bb.minX : bb.minY;
+    const maxU = isHoriz ? bb.maxX : bb.maxY;
+    const uCenter = (minU + maxU) * 0.5;
+    // Anchor cross-grain expansion strictly on the Grainline center (symmetric out to BOTH sides!)
+    const vCenter = bp.grainlineMm
+      ? isHoriz
+        ? (bp.grainlineMm.start.y + bp.grainlineMm.end.y) * 0.5
+        : (bp.grainlineMm.start.x + bp.grainlineMm.end.x) * 0.5
+      : isHoriz
+        ? (bb.minY + bb.maxY) * 0.5
+        : (bb.minX + bb.maxX) * 0.5;
+    const topAtMaxU = detectTopAtMaxU(bp.cutPolyMm, isHoriz, minU, maxU);
+    baseFrameMap.set(bp.pieceKey, { isHoriz, uCenter, vCenter, minU, maxU, topAtMaxU });
   }
 
-  const girthStepRatio = ((overrides?.waistStepCm ?? 4.0) / 100);
-  const lenStepRatio = ((overrides?.skirtLengthStepCm ?? 2.0) / 100);
+  const girthStepRatio = (overrides?.waistStepCm ?? 4.0) / 100;
+  const lenStepRatio = (overrides?.skirtLengthStepCm ?? 2.0) / 100;
 
   const entries: GradedSizeEntry[] = targetSizes.map((sz, szIdx) => {
     const step = szIdx - baseIdx;
@@ -586,23 +765,45 @@ export function buildGradingFromMasterTemplate(
     const sourcePieces = hasNative ? nativePieces : baseRawPieces;
 
     const pieces: PatternPiece[] = sourcePieces.map((sp) => {
-      const zs = zoneScales[sp.zone];
-      // If size is native in the master DXF, apply ONLY the customer's parametric warp ratio.
-      // If size is synthetic (e.g. single-size master DXF graded to S-M-L-XL), apply smooth proportional grading too!
-      const sx = hasNative ? zs.sx : zs.sx * Math.max(0.75, 1 + step * girthStepRatio);
-      const sy = hasNative ? zs.sy : zs.sy * Math.max(0.8, 1 + step * lenStepRatio);
+      const plan = zonePlans[sp.zone];
+      const synthGirthMult = hasNative ? 1 : Math.max(0.75, 1 + step * girthStepRatio);
+      const synthLenMult = hasNative ? 1 : Math.max(0.8, 1 + step * lenStepRatio);
+      const lenScale = plan.lengthScale * synthLenMult;
 
-      const anchor =
-        baseAnchors.get(sp.pieceKey) ??
+      const frame =
+        baseFrameMap.get(sp.pieceKey) ??
         (() => {
           const bb = computeBoundingBoxFromPoints(sp.cutPolyMm);
-          return { x: (bb.minX + bb.maxX) * 0.5, y: (bb.minY + bb.maxY) * 0.5 };
+          const isHoriz = isMasterPieceHorizontal(sp);
+          const minU = isHoriz ? bb.minX : bb.minY;
+          const maxU = isHoriz ? bb.maxX : bb.maxY;
+          return {
+            isHoriz,
+            uCenter: (minU + maxU) * 0.5,
+            vCenter: isHoriz ? (bb.minY + bb.maxY) * 0.5 : (bb.minX + bb.maxX) * 0.5,
+            minU,
+            maxU,
+            topAtMaxU: detectTopAtMaxU(sp.cutPolyMm, isHoriz, minU, maxU),
+          };
         })();
 
-      const warp = (p: Point2D): Point2D => ({
-        x: roundMm(anchor.x + (p.x - anchor.x) * sx),
-        y: roundMm(anchor.y + (p.y - anchor.y) * sy),
-      });
+      const spanU = Math.max(10, frame.maxU - frame.minU);
+
+      // Grainline-aware symmetric warp:
+      // - Along-grain (`u`): scaled by `lenScale`
+      // - Cross-grain (`v`): scaled symmetrically out from Grainline `vCenter` by regional `widthScaleAt(uNorm)`!
+      const warp = (p: Point2D): Point2D => {
+        const u = frame.isHoriz ? p.x : p.y;
+        const v = frame.isHoriz ? p.y : p.x;
+        const rawUNorm = Math.max(0, Math.min(1, (u - frame.minU) / spanU));
+        const uNorm = frame.topAtMaxU ? 1 - rawUNorm : rawUNorm;
+        const wScale = plan.widthScaleAt(uNorm) * synthGirthMult;
+        const uNew = frame.uCenter + (u - frame.uCenter) * lenScale;
+        const vNew = frame.vCenter + (v - frame.vCenter) * wScale;
+        return frame.isHoriz
+          ? { x: roundMm(uNew), y: roundMm(vNew) }
+          : { x: roundMm(vNew), y: roundMm(uNew) };
+      };
 
       const cutPoly = sp.cutPolyMm.map(warp);
       const sewPoly = (sp.sewPolyMm.length >= 3 ? sp.sewPolyMm : sp.cutPolyMm).map(warp);
@@ -617,10 +818,14 @@ export function buildGradingFromMasterTemplate(
       const bbox = computeBoundingBoxFromPoints(cutPoly);
       const grainStart = sp.grainlineMm
         ? warp(sp.grainlineMm.start)
-        : { x: roundMm((bbox.minX + bbox.maxX) * 0.5), y: roundMm(bbox.minY + bbox.height * 0.2) };
+        : frame.isHoriz
+          ? { x: roundMm(bbox.minX + bbox.width * 0.2), y: roundMm((bbox.minY + bbox.maxY) * 0.5) }
+          : { x: roundMm((bbox.minX + bbox.maxX) * 0.5), y: roundMm(bbox.minY + bbox.height * 0.2) };
       const grainEnd = sp.grainlineMm
         ? warp(sp.grainlineMm.end)
-        : { x: roundMm((bbox.minX + bbox.maxX) * 0.5), y: roundMm(bbox.maxY - bbox.height * 0.2) };
+        : frame.isHoriz
+          ? { x: roundMm(bbox.maxX - bbox.width * 0.2), y: roundMm((bbox.minY + bbox.maxY) * 0.5) }
+          : { x: roundMm((bbox.minX + bbox.maxX) * 0.5), y: roundMm(bbox.maxY - bbox.height * 0.2) };
 
       const notches: Notch[] = sp.notchesMm.slice(0, 12).map((np, ni) => {
         const wpt = warp(np);

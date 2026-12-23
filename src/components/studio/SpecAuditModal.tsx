@@ -364,14 +364,12 @@ export function SpecAuditModal({
               <input
                 ref={dxfInputRef}
                 type="file"
-                accept=".dxf"
                 className="hidden"
                 onChange={(e) => handleUploadDxf(e.target.files?.[0])}
               />
               <input
                 ref={specInputRef}
                 type="file"
-                accept=".xlsx,.csv,.tsv,.txt"
                 className="hidden"
                 onChange={(e) => handleUploadSpecFile(e.target.files?.[0])}
               />

@@ -26,7 +26,9 @@ import type {
 import { parseBaggyJeanParams, type BaggyJeanParams } from "./schema";
 
 export interface BaggyJeanGeometryOptions {
-  /** Shared X offset for Back Panel so nested sizes align cleanly */
+  /** Shared Y row offset for Back Panel (horizontal Gerber CAD layout) so nested sizes align cleanly */
+  backRowY?: number;
+  /** Legacy alias kept for compatibility */
   backOriginX?: number;
   /** Shared Y anchor for secondary pieces (Waistband, Yoke, Pockets) below legs */
   auxAnchorY?: number;
@@ -377,19 +379,17 @@ function buildFrontPanel(
   const hemSideX = roundMm(-frontHemW * 0.5);
   const hemInseamX = roundMm(frontHemW * 0.5);
 
-  // Harmonized convex outer side-seam placement (zero outer-thigh bulge):
-  const outerHipReachMm = Math.max(frontHipW * 0.52, frontKneeW * 0.5 + 8);
-  const hipSideX = roundMm(-outerHipReachMm);
-  const cfFlyX = roundMm(hipSideX + frontHipW); // Exact frontHipW = cfFlyX - hipSideX
+  // Grainline-centered 2-sided expansion ("Lấy đường canh sợi làm điểm 0 rồi chạy ra 2 bên"):
+  // Hem, Knee, Thigh & Hip ALL expand symmetrically out from Grainline X = 0 — zero 1-sided distortion!
+  const thighSideX = roundMm(-frontThighW * 0.5);
+  const targetThighInseamX = roundMm(frontThighW * 0.5);
 
-  const thighT = (thighY - hipY) / Math.max(1, kneeY - hipY);
-  const frontOutChordX = hipSideX + thighT * (kneeSideX - hipSideX);
-  const frontThighConvexPad = Math.min(12, Math.max(2, (frontThighW - frontHipW) * 0.08));
-  const minThighSideForHook = cfFlyX + 36 - frontThighW;
-  const thighSideX = roundMm(
-    Math.max(minThighSideForHook, Math.min(hipSideX + 2, frontOutChordX - frontThighConvexPad))
-  );
-  const targetThighInseamX = roundMm(thighSideX + frontThighW); // Exact frontThighW at 1" below crotch
+  // Hip split centered around grainline 0 (58% outseam / 42% CF fly), smoothly ensuring authentic Front Fork >= 36 mm
+  const minOutRatioForFork =
+    frontHipW > 1 ? 1 - (targetThighInseamX - 36) / frontHipW : 0.58;
+  const frontHipOutRatio = Math.min(0.68, Math.max(0.58, minOutRatioForFork));
+  const hipSideX = roundMm(-frontHipW * frontHipOutRatio);
+  const cfFlyX = roundMm(hipSideX + frontHipW); // Exact frontHipW = cfFlyX - hipSideX
 
   // Coupled exact solve for Front Crotch Tip X & Front Hem Y:
   // 1) Exact curved Front Inseam Sew Arc === p.inseam * 10 (0.00 mm!)
@@ -817,11 +817,16 @@ function buildBackPanel(
   const hemInseamX = roundMm(originX - backHemW * 0.5);
   const hemSideX = roundMm(originX + backHemW * 0.5);
 
-  // Harmonized convex Back Outseam with authentic denim seat balance:
-  // Shifting hip outseam smoothly outward (+22..28mm past knee) yields BOTH a clean convex outer hip curve
-  // AND a full, deep ~105-120mm Back Crotch Hook (much deeper & curvier than Front's ~62-75mm hook)!
-  const backOuterHipReachMm = Math.max(backHipW * 0.62, backKneeW * 0.5 + 24);
-  const ssHipX = roundMm(originX + backOuterHipReachMm);
+  // Grainline-centered 2-sided expansion ("Lấy đường canh sợi làm điểm 0 rồi chạy ra 2 bên"):
+  // Hem, Knee, Thigh & Hip ALL expand symmetrically out from Back Grainline X = originX!
+  const thighSideX = roundMm(originX + backThighW * 0.49);
+  const targetThighInseamX = roundMm(thighSideX - backThighW); // Exact backThighW = thighSideX - targetThighInseamX
+
+  // Back Hip split around grainline originX (66% outseam / 34% CB seat), ensuring deep Back Seat Fork >= 68 mm
+  const minBackHipOutRatio =
+    backHipW > 1 ? 1 - (originX - targetThighInseamX - 68) / backHipW : 0.66;
+  const backHipOutRatio = Math.min(0.74, Math.max(0.66, minBackHipOutRatio));
+  const ssHipX = roundMm(originX + backHipW * backHipOutRatio);
   const cbHipX = roundMm(ssHipX - backHipW); // Exact backHipW = ssHipX - cbHipX
 
   const yHem = yHemSharedMm;
@@ -837,33 +842,17 @@ function buildBackPanel(
   let hipY = roundMm(yCrotchBack - 76.2);
   let thighY = roundMm(yCrotchBack + 25.4);
   let kneeY = roundMm(yCrotchBack + kneeOffsetBelowCrotchMm);
-  let thighSideX = ssHipX;
-  let targetThighInseamX = roundMm(thighSideX - backThighW);
-  let crotchBackX = roundMm(Math.min(cbHipX - 92, targetThighInseamX));
+  let crotchBackX = roundMm(Math.min(cbHipX - 68, targetThighInseamX));
 
   for (let pass = 0; pass < 3; pass++) {
     hipY = roundMm(yCrotchBack - 76.2);
     thighY = roundMm(yCrotchBack + 25.4);
     kneeY = roundMm(yCrotchBack + kneeOffsetBelowCrotchMm);
 
-    const thighT = (thighY - hipY) / Math.max(1, kneeY - hipY);
-    const backOutChordX = ssHipX + thighT * (kneeSideX - ssHipX);
-    const backThighConvexPad = Math.min(8, Math.max(2, (backThighW - backHipW) * 0.05));
-    // Guarantee authentic deep Back Seat Fork >= 92 mm AND smooth convex outer hip-to-thigh curve (zero bulge/dent!)
-    const maxThighSideForSeatHook = cbHipX - 92 + backThighW;
-    thighSideX = roundMm(
-      Math.min(
-        maxThighSideForSeatHook,
-        ssHipX - 2,
-        backOutChordX + backThighConvexPad
-      )
-    );
-    targetThighInseamX = roundMm(thighSideX - backThighW);
-
     const pKneeInCand = pt(kneeInseamX, kneeY);
     crotchBackX = solveScalarMonotone(
       targetThighInseamX - 58,
-      Math.min(cbHipX - 88, targetThighInseamX + 24),
+      Math.min(cbHipX - 68, targetThighInseamX + 24),
       targetThighInseamX,
       (cx) =>
         sampleOpenChainXAtY(
@@ -900,7 +889,7 @@ function buildBackPanel(
   const pHipSS = pt(ssHipX, hipY);
   const pCbHip = pt(cbHipX, hipY); // Sits EXACTLY on Hip 3" line -> Back Hip width === EXACT backHipW!
   const pThighInExact = pt(targetThighInseamX, thighY);
-  const backHookMm = roundMm(Math.max(88, cbHipX - crotchBackX));
+  const backHookMm = roundMm(Math.max(68, cbHipX - crotchBackX));
 
   // Build C1-continuous DEEPER & MORE CURVED Back Seat Scoop (matching reference TS vs TT):
   // Given candidate yTopWaistCB, compute CB top X (anatomical seat tilt) & exact curved Back Rise arc!
@@ -1933,7 +1922,94 @@ function buildBeltLoopPiece(centerX: number, topY: number): PatternPiece {
 }
 
 /**
+ * Rigid isometric 90° CCW rotation into standard industrial horizontal CAD orientation
+ * (Gerber AccuMark / Optitex / Lectra: Waist on LEFT, Hem on RIGHT, Grainline HORIZONTAL `←→`!).
+ * Maps local vertical point `(x, y)` -> `(y, -x + shiftY)` with 0.0000 mm metric distortion!
+ */
+function rotatePieceToHorizontalCad(
+  piece: PatternPiece,
+  shiftY: number,
+  fixedGrain?: { start: Point2D; end: Point2D }
+): PatternPiece {
+  const rotPt = (p: Point2D): Point2D => pt(p.y, -p.x + shiftY);
+  const rotSeg = (seg: PathSegment): PathSegment => {
+    if (seg.type === "M" || seg.type === "L") {
+      return { ...seg, to: rotPt(seg.to) };
+    }
+    if (seg.type === "C") {
+      return {
+        ...seg,
+        cp1: rotPt(seg.cp1),
+        cp2: rotPt(seg.cp2),
+        to: rotPt(seg.to),
+      };
+    }
+    if (seg.type === "A") {
+      return {
+        ...seg,
+        to: rotPt(seg.to),
+        center: seg.center ? rotPt(seg.center) : undefined,
+        startAngle:
+          seg.startAngle !== undefined ? seg.startAngle - Math.PI / 2 : undefined,
+        endAngle:
+          seg.endAngle !== undefined ? seg.endAngle - Math.PI / 2 : undefined,
+      };
+    }
+    return seg;
+  };
+  const rotPath = (vp: VectorPath): VectorPath => ({
+    ...vp,
+    segments: vp.segments.map(rotSeg),
+  });
+
+  const sewPaths = piece.sewPaths.map(rotPath);
+  const cutPaths = piece.cutPaths.map(rotPath);
+  const internalPaths = piece.internalPaths.map(rotPath);
+  const notches: Notch[] = piece.notches.map((n) => ({
+    ...n,
+    point: rotPt(n.point),
+    cutPoint: n.cutPoint ? rotPt(n.cutPoint) : undefined,
+    angle: n.angle - Math.PI / 2,
+  }));
+  const grainline = {
+    ...piece.grainline,
+    start: fixedGrain?.start ?? rotPt(piece.grainline.start),
+    end: fixedGrain?.end ?? rotPt(piece.grainline.end),
+    label: "Canh sợi ngang chuẩn CAD (Horizontal Grain)",
+  };
+  const dimensions = piece.dimensions.map((d) => ({
+    ...d,
+    from: rotPt(d.from),
+    to: rotPt(d.to),
+  }));
+  const keyPoints = piece.keyPoints.map((kp) => ({
+    ...kp,
+    point: rotPt(kp.point),
+  }));
+  const bbox = computePathsBoundingBox(cutPaths);
+
+  return {
+    ...piece,
+    sewPaths,
+    cutPaths,
+    internalPaths,
+    notches,
+    grainline,
+    dimensions,
+    labelAnchor: rotPt(piece.labelAnchor),
+    keyPoints,
+    bbox,
+    metrics: {
+      ...piece.metrics,
+      widthMm: bbox.width,
+      heightMm: bbox.height,
+    },
+  };
+}
+
+/**
  * Generate full 2D CAD Geometry for WV1499LSB-TD — 9 1/2" Low Super Baggy Jean.
+ * Oriented HORIZONTALLY (Waist Left -> Hem Right, Horizontal Grainline) matching Gerber/Optitex/Lectra!
  */
 export function generateBaggyJeanGeometry(
   rawParams: ParamValues,
@@ -1951,28 +2027,46 @@ export function generateBaggyJeanGeometry(
   const wbSpec = computeCurvedWaistbandSpecMm(p, fixedRTopMm);
   const widths = computeTrouserPanelWidthsMm(p, wbSpec.bottomLenMm);
 
+  // Build Front & Back panels in clean local grainline=0 coordinates, then rigidly rotate 90° CCW to Horizontal CAD!
+  const localOpts = options ? { ...options, fixedGrainlines: undefined } : undefined;
   const {
-    piece: frontPiece,
+    piece: frontVert,
     waistSewLenMm: frontWaistSewMm,
     outseamArcMm: frontOutseamArcMm,
     yHemMm: sharedYHemMm,
-  } = buildFrontPanel(p, wbSpec.bottomLenMm, options);
+  } = buildFrontPanel(p, wbSpec.bottomLenMm, localOpts);
 
-  // Place Back Panel neatly to the right of Front Panel without collision
-  const backOriginX =
-    options?.backOriginX ??
-    roundMm(frontPiece.bbox.maxX + widths.backThighW * 0.55 + 145);
   const {
-    piece: backPiece,
+    piece: backVert,
     waistSewLenMm: backWaistSewMm,
     outseamArcMm: backOutseamArcMm,
-  } = buildBackPanel(p, backOriginX, wbSpec.bottomLenMm, sharedYHemMm, options);
+  } = buildBackPanel(p, 0, wbSpec.bottomLenMm, sharedYHemMm, localOpts);
 
-  // Secondary pieces cleanly aligned below the two trouser legs
-  const midLayoutX = roundMm((frontPiece.bbox.minX + backPiece.bbox.maxX) / 2);
+  const frontPiece = rotatePieceToHorizontalCad(
+    frontVert,
+    0,
+    options?.fixedGrainlines?.["front-panel"]
+  );
+
+  // Stack Back Panel neatly directly BELOW Front Panel (aligned X columns, generous vertical gap!)
+  const backRowY =
+    options?.backRowY ??
+    roundMm(frontPiece.bbox.maxY + Math.max(widths.backThighW, widths.backHipW) * 0.62 + 135);
+  const backPiece = rotatePieceToHorizontalCad(
+    backVert,
+    backRowY,
+    options?.fixedGrainlines?.["back-panel"]
+  );
+
+  // Secondary pieces (Waistband, optional Yoke & 5 Pockets) cleanly aligned horizontally below Back Panel
+  const midLayoutX = roundMm(
+    (Math.min(frontPiece.bbox.minX, backPiece.bbox.minX) +
+      Math.max(frontPiece.bbox.maxX, backPiece.bbox.maxX)) /
+      2
+  );
   const auxBaseY =
     options?.auxAnchorY ??
-    roundMm(Math.max(frontPiece.bbox.maxY, backPiece.bbox.maxY) + 140);
+    roundMm(Math.max(frontPiece.bbox.maxY, backPiece.bbox.maxY) + 125);
 
   // Exact bottom-edge waistband length = 2 × (Front Waist Sew + Back Waist Sew) -> 0.00 mm diff!
   const wbTotalLenMm = roundMm(2 * (frontWaistSewMm + backWaistSewMm));
@@ -1993,7 +2087,7 @@ export function generateBaggyJeanGeometry(
   const pieces: PatternPiece[] = [frontPiece, backPiece, waistbandPiece];
 
   const row2Y = roundMm(waistbandPiece.bbox.maxY + 85);
-  let cursorRow2X = roundMm(frontPiece.bbox.minX + 140);
+  let cursorRow2X = roundMm(Math.min(frontPiece.bbox.minX, backPiece.bbox.minX) + 140);
 
   if (p.includeBackYoke) {
     const backYokePiece = buildBackYokePiece(
@@ -2130,10 +2224,22 @@ export function generateBaggyJeanGeometry(
   const estimatedFabricWidthCm = 150;
   const estimatedFabricLengthCm = roundCm((totalAreaM2 / 1.44) * 1.15 * 100, 1);
 
+  const warnings: string[] = [];
+  const riseSpanCm = p.outseam - p.inseam;
+  if (riseSpanCm > p.frontRise + 7.5) {
+    warnings.push(
+      `Dài sườn ngoài (Outseam = ${roundCm(p.outseam, 1)} cm) đang lớn hơn Dài sườn trong + Đáy trước (${roundCm(p.inseam + p.frontRise, 1)} cm) tới ${roundCm(riseSpanCm - p.frontRise, 1)} cm. Hãy kiểm tra lại thông số Outseam để cạnh lưng không bị kéo dốc.`
+    );
+  } else if (riseSpanCm < p.frontRise - 3.5) {
+    warnings.push(
+      `Dài sườn ngoài (Outseam = ${roundCm(p.outseam, 1)} cm) đang nhỏ hơn Dài sườn trong + Đáy trước (${roundCm(p.inseam + p.frontRise, 1)} cm). Hãy tăng Outseam cho khớp bảng thông số.`
+    );
+  }
+
   return {
     pieces,
     formulas,
-    warnings: [],
+    warnings,
     bbox,
     summary: {
       totalCutPieces,

@@ -92,16 +92,16 @@ export function generateBaggyJeanGrading(
   });
   const xlFront = xlProbe.pieces[0];
   const xlBack = xlProbe.pieces[1];
-  const sharedBackOriginX = roundMm(
-    xlFront.bbox.maxX + Number(xlParams.thigh) * 10 * 0.34 + 145
+  const sharedBackRowY = roundMm(
+    xlFront.bbox.maxY + xlBack.bbox.height * 0.56 + 135
   );
   const sharedAuxAnchorY = roundMm(
-    Math.max(xlFront.bbox.maxY, xlBack.bbox.maxY) + 140
+    sharedBackRowY + xlBack.bbox.height * 0.56 + 125
   );
 
   // Freeze grainline coordinates from Base Size so Gerber AccuMark keeps all S-M-L-XL blocks locked concentrically!
   const baseProbe = generateBaggyJeanGeometry(rawBaseParams, {
-    backOriginX: sharedBackOriginX,
+    backRowY: sharedBackRowY,
     auxAnchorY: sharedAuxAnchorY,
     fixedWaistbandRTopMm,
     autoSmooth,
@@ -146,7 +146,7 @@ export function generateBaggyJeanGrading(
     };
 
     const geometry = generateBaggyJeanGeometry(sizeParams, {
-      backOriginX: sharedBackOriginX,
+      backRowY: sharedBackRowY,
       auxAnchorY: sharedAuxAnchorY,
       fixedWaistbandRTopMm,
       fixedGrainlines,

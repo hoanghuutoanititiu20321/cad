@@ -483,7 +483,6 @@ export function MasterTemplatesManager({ onToast }: MasterTemplatesManagerProps)
       <input
         ref={dxfRef}
         type="file"
-        accept=".dxf,.DXF"
         className="hidden"
         onChange={(e) => {
           void handleDxfFile(e.target.files?.[0]);
@@ -493,7 +492,6 @@ export function MasterTemplatesManager({ onToast }: MasterTemplatesManagerProps)
       <input
         ref={specRef}
         type="file"
-        accept=".xlsx,.xls,.xlsm,.ods,.csv,.tsv"
         className="hidden"
         onChange={(e) => {
           void handleSpecFile(e.target.files?.[0]);
@@ -503,7 +501,6 @@ export function MasterTemplatesManager({ onToast }: MasterTemplatesManagerProps)
       <input
         ref={photoRef}
         type="file"
-        accept="image/*"
         className="hidden"
         onChange={(e) => {
           void handlePhotoFile(e.target.files?.[0]);

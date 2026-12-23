@@ -31,9 +31,11 @@ import {
 import { loadAuditSession } from "@/lib/cad/auditSession";
 import { roundCm, roundMm } from "@/lib/cad/math";
 import {
+  applySelectableUnfoldToDataset,
   buildAuditDatasetFromStudioGrading,
   buildAuditRowsFromStudioGrading,
   computeAuditCell,
+  detectBestFoldSide,
   evaluateMeasurementRuleAcrossSizes,
   formatCmOrInch,
   generateAuditReportCsv,
@@ -130,15 +132,21 @@ export function SpecAuditWorkspace() {
   const [measureMode, setMeasureMode] = useState<MeasureMode>("straight");
   const [measureLineType, setMeasureLineType] = useState<MeasureLineType>("sew");
   const [isPanMode, setIsPanMode] = useState<boolean>(false);
-  const [unfoldPreview, setUnfoldPreview] = useState<boolean>(false);
+  const [showUnfoldBar, setShowUnfoldBar] = useState<boolean>(false);
+  const [unfoldedPieces, setUnfoldedPieces] = useState<Record<string, "left" | "right">>({});
   const [pendingStart, setPendingStart] = useState<{
     pieceKey: string;
     pieceLabel: string;
     pt: Point2D;
     vIdx: number;
+    edgeIdx: number;
+    edgeFrac: number;
     tNorm: number;
   } | null>(null);
-  const [hoverPt, setHoverPt] = useState<Point2D | null>(null);
+  const [hoverSnap, setHoverSnap] = useState<{
+    pt: Point2D;
+    orthoAxis?: "v" | "h";
+  } | null>(null);
 
   // SVG Zoom & Pan state
   const [zoom, setZoom] = useState<number>(1);
@@ -149,25 +157,36 @@ export function SpecAuditWorkspace() {
     startPan: Point2D;
   } | null>(null);
 
+  // Selectively unfold ONLY user-chosen pieces with automatic collision-free reflow across all sizes!
+  const effectiveDataset = useMemo(
+    () => applySelectableUnfoldToDataset(dataset, unfoldedPieces),
+    [dataset, unfoldedPieces]
+  );
+
+  const rawBasePieces = useMemo(
+    () => dataset.piecesBySize[dataset.baseSize] ?? Object.values(dataset.piecesBySize)[0] ?? [],
+    [dataset]
+  );
+
   const activePieces: AuditPieceGeometry[] = useMemo(() => {
     return (
-      dataset.piecesBySize[previewSize] ??
-      dataset.piecesBySize[dataset.baseSize] ??
-      Object.values(dataset.piecesBySize)[0] ??
+      effectiveDataset.piecesBySize[previewSize] ??
+      effectiveDataset.piecesBySize[effectiveDataset.baseSize] ??
+      Object.values(effectiveDataset.piecesBySize)[0] ??
       []
     );
-  }, [dataset, previewSize]);
+  }, [effectiveDataset, previewSize]);
 
   const baseVertexCounts = useMemo(() => {
     const map = new Map<string, { sew: number; cut: number }>();
-    for (const bp of dataset.piecesBySize[dataset.baseSize] ?? []) {
+    for (const bp of effectiveDataset.piecesBySize[effectiveDataset.baseSize] ?? []) {
       map.set(bp.pieceKey, {
         sew: bp.sewPolyMm.length,
         cut: bp.cutPolyMm.length,
       });
     }
     return map;
-  }, [dataset]);
+  }, [effectiveDataset]);
 
   const selectedRow = useMemo(
     () => rows.find((r) => r.id === selectedRowId) ?? null,
@@ -176,7 +195,7 @@ export function SpecAuditWorkspace() {
 
   // Dynamic SVG ViewBox with comfortable padding
   const viewBoxRect = useMemo(() => {
-    const bb = dataset.baseBboxMm;
+    const bb = effectiveDataset.baseBboxMm;
     const pad = Math.max(80, Math.max(bb.width, bb.height) * 0.08);
     const fullW = Math.max(200, bb.width + pad * 2);
     const fullH = Math.max(200, bb.height + pad * 2);
@@ -185,7 +204,7 @@ export function SpecAuditWorkspace() {
     const cx = bb.minX + bb.width / 2 + pan.x;
     const cy = bb.minY + bb.height / 2 + pan.y;
     return { x: cx - vbW / 2, y: cy - vbH / 2, w: vbW, h: vbH };
-  }, [dataset.baseBboxMm, zoom, pan.x, pan.y]);
+  }, [effectiveDataset.baseBboxMm, zoom, pan.x, pan.y]);
 
   const clientToCadMm = (
     e: Pick<React.PointerEvent<SVGSVGElement>, "clientX" | "clientY">
@@ -272,8 +291,10 @@ export function SpecAuditWorkspace() {
       }
 
       setDataset(res.dataset);
+      setUnfoldedPieces({});
       setPreviewSize(res.dataset.baseSize);
       setPendingStart(null);
+      setHoverSnap(null);
       setZoom(1);
       setPan({ x: 0, y: 0 });
 
@@ -414,7 +435,7 @@ export function SpecAuditWorkspace() {
         if (!nextRule || nextRule.segments.length === 0) {
           return { ...row, measurementRule: nextRule };
         }
-        const evaluated = evaluateMeasurementRuleAcrossSizes(dataset, nextRule);
+        const evaluated = evaluateMeasurementRuleAcrossSizes(effectiveDataset, nextRule);
         return {
           ...row,
           measurementRule: nextRule,
@@ -424,15 +445,49 @@ export function SpecAuditWorkspace() {
     );
   };
 
-  // Find nearest piece & snap point for interactive 2D measuring
-  const snapClickAcrossPieces = (clickMm: Point2D) => {
-    const basePieces = dataset.piecesBySize[dataset.baseSize] ?? activePieces;
+  // Toggle unfold for a specific piece (auto-detecting its straight vertical fold edge) & reset zoom neatly
+  const togglePieceUnfold = (piece: AuditPieceGeometry) => {
+    setPendingStart(null);
+    setHoverSnap(null);
+    setUnfoldedPieces((prev) => {
+      const next = { ...prev };
+      if (next[piece.pieceKey]) {
+        delete next[piece.pieceKey];
+      } else {
+        next[piece.pieceKey] = detectBestFoldSide(piece.sewPolyMm);
+      }
+      return next;
+    });
+    setZoom(1);
+    setPan({ x: 0, y: 0 });
+  };
+
+  const flipPieceUnfoldSide = (pieceKey: string) => {
+    setPendingStart(null);
+    setHoverSnap(null);
+    setUnfoldedPieces((prev) => {
+      if (!prev[pieceKey]) return prev;
+      return { ...prev, [pieceKey]: prev[pieceKey] === "left" ? "right" : "left" };
+    });
+  };
+
+  // Find nearest piece & snap point for interactive 2D measuring (supports exact mid-edge & magnetic vertical/horizontal ortho!)
+  const snapClickAcrossPieces = (
+    clickMm: Point2D,
+    anchor?: { pieceKey: string; pt: Point2D } | null,
+    forceOrtho = false
+  ) => {
+    const basePieces =
+      effectiveDataset.piecesBySize[effectiveDataset.baseSize] ?? activePieces;
     let best: {
       piece: AuditPieceGeometry;
       snappedPt: Point2D;
       vertexIdx: number;
+      edgeIdx: number;
+      edgeFrac: number;
       tNorm: number;
       distMm: number;
+      orthoAxis?: "v" | "h";
     } | null = null;
 
     for (const pc of basePieces) {
@@ -440,7 +495,8 @@ export function SpecAuditWorkspace() {
         measureLineType === "sew" && pc.sewPolyMm.length >= 3
           ? pc.sewPolyMm
           : pc.cutPolyMm;
-      const snap = snapClickToClosedPoly(poly, clickMm);
+      const orthoPt = anchor && anchor.pieceKey === pc.pieceKey ? anchor.pt : null;
+      const snap = snapClickToClosedPoly(poly, clickMm, orthoPt, forceOrtho);
       if (!best || snap.distMm < best.distMm) {
         best = { piece: pc, ...snap };
       }
@@ -460,13 +516,17 @@ export function SpecAuditWorkspace() {
     const clickMm = clientToCadMm(e);
     if (!clickMm) return;
 
-    // Ensure user measures on Base Size so vertex topology maps cleanly to all other sizes
-    if (previewSize !== dataset.baseSize) {
-      setPreviewSize(dataset.baseSize);
+    // Ensure user measures on Base Size so edge topology maps cleanly to all other sizes
+    if (previewSize !== effectiveDataset.baseSize) {
+      setPreviewSize(effectiveDataset.baseSize);
     }
 
-    const hit = snapClickAcrossPieces(clickMm);
-    if (!hit || hit.distMm > Math.max(45, viewBoxRect.w * 0.06)) return;
+    const hit = snapClickAcrossPieces(
+      clickMm,
+      pendingStart ? { pieceKey: pendingStart.pieceKey, pt: pendingStart.pt } : null,
+      e.shiftKey
+    );
+    if (!hit || hit.distMm > Math.max(55, viewBoxRect.w * 0.065)) return;
 
     if (!pendingStart) {
       setPendingStart({
@@ -474,6 +534,8 @@ export function SpecAuditWorkspace() {
         pieceLabel: hit.piece.name,
         pt: hit.snappedPt,
         vIdx: hit.vertexIdx,
+        edgeIdx: hit.edgeIdx,
+        edgeFrac: hit.edgeFrac,
         tNorm: hit.tNorm,
       });
       return;
@@ -486,6 +548,8 @@ export function SpecAuditWorkspace() {
         pieceLabel: hit.piece.name,
         pt: hit.snappedPt,
         vIdx: hit.vertexIdx,
+        edgeIdx: hit.edgeIdx,
+        edgeFrac: hit.edgeFrac,
         tNorm: hit.tNorm,
       });
       return;
@@ -504,6 +568,10 @@ export function SpecAuditWorkspace() {
       tB: hit.tNorm,
       vIdxA: pendingStart.vIdx,
       vIdxB: hit.vertexIdx,
+      edgeIdxA: pendingStart.edgeIdx,
+      edgeFracA: pendingStart.edgeFrac,
+      edgeIdxB: hit.edgeIdx,
+      edgeFracB: hit.edgeFrac,
       basePtA: pendingStart.pt,
       basePtB: hit.snappedPt,
       curveDir,
@@ -515,7 +583,7 @@ export function SpecAuditWorkspace() {
     }));
 
     setPendingStart(null);
-    setHoverPt(null);
+    setHoverSnap(null);
   };
 
   const handleSvgPointerMove = (e: React.PointerEvent<SVGSVGElement>) => {
@@ -529,7 +597,22 @@ export function SpecAuditWorkspace() {
     }
     if (pendingStart) {
       const ptMm = clientToCadMm(e);
-      if (ptMm) setHoverPt(ptMm);
+      if (ptMm) {
+        const hit = snapClickAcrossPieces(
+          ptMm,
+          { pieceKey: pendingStart.pieceKey, pt: pendingStart.pt },
+          e.shiftKey
+        );
+        if (
+          hit &&
+          hit.piece.pieceKey === pendingStart.pieceKey &&
+          hit.distMm <= Math.max(55, viewBoxRect.w * 0.065)
+        ) {
+          setHoverSnap({ pt: hit.snappedPt, orthoAxis: hit.orthoAxis });
+        } else {
+          setHoverSnap({ pt: ptMm });
+        }
+      }
     }
   };
 
@@ -689,7 +772,6 @@ export function SpecAuditWorkspace() {
       <input
         ref={dxfInputRef}
         type="file"
-        accept=".dxf,.DXF"
         className="hidden"
         onChange={(e) => {
           void handleUploadDxf(e.target.files?.[0]);
@@ -699,7 +781,6 @@ export function SpecAuditWorkspace() {
       <input
         ref={specInputRef}
         type="file"
-        accept=".xlsx,.xls,.xlsm,.ods,.csv,.tsv,.txt"
         className="hidden"
         onChange={(e) => {
           void handleUploadSpecFile(e.target.files?.[0]);
@@ -940,20 +1021,25 @@ export function SpecAuditWorkspace() {
                   </button>
                 </div>
 
-                {/* Unfold Mirror Visual Preview */}
+                {/* Selectable Per-Piece Unfold Bar Toggle */}
                 <button
                   type="button"
-                  onClick={() => setUnfoldPreview((v) => !v)}
+                  onClick={() => setShowUnfoldBar((v) => !v)}
                   className={cn(
                     "inline-flex items-center gap-1 rounded-md border px-2 py-1 text-[10.5px] font-semibold cursor-pointer",
-                    unfoldPreview
+                    showUnfoldBar || Object.keys(unfoldedPieces).length > 0
                       ? "border-amber-400 bg-amber-50 text-amber-900"
                       : "border-[#E2E8F0] bg-white text-slate-600 hover:bg-slate-50"
                   )}
-                  title="Xem mô phỏng mở đối xứng mảnh gấp đôi (Unfold Preview)"
+                  title="Chọn từng mảnh cần mở đôi đối xứng (tự giãn cách không bị dính nhau)"
                 >
                   <FlipHorizontal2 className="size-3" />
                   Mở đôi
+                  {Object.keys(unfoldedPieces).length > 0 && (
+                    <span className="rounded bg-amber-500 px-1 text-[9.5px] font-bold text-white">
+                      {Object.keys(unfoldedPieces).length}
+                    </span>
+                  )}
                 </button>
               </div>
 
@@ -1005,6 +1091,69 @@ export function SpecAuditWorkspace() {
                 </button>
               </div>
             </div>
+
+            {/* Selectable Per-Piece Unfold Picker Bar (Zero Overlap Auto-Reflow!) */}
+            {(showUnfoldBar || Object.keys(unfoldedPieces).length > 0) && (
+              <div className="flex flex-wrap items-center gap-1.5 border-b border-amber-200 bg-amber-50/95 px-2.5 py-1.5 text-[10.5px]">
+                <span className="font-bold text-amber-950 shrink-0">
+                  Chọn mảnh mở đôi:
+                </span>
+                {rawBasePieces.map((pc) => {
+                  const side = unfoldedPieces[pc.pieceKey];
+                  const isOpen = Boolean(side);
+                  return (
+                    <div
+                      key={pc.pieceKey}
+                      className={cn(
+                        "inline-flex items-center rounded-md border transition-colors",
+                        isOpen
+                          ? "border-amber-500 bg-amber-200/80 text-amber-950 font-bold"
+                          : "border-amber-200/80 bg-white text-slate-700 hover:border-amber-400"
+                      )}
+                    >
+                      <button
+                        type="button"
+                        onClick={() => togglePieceUnfold(pc)}
+                        className="px-2 py-0.5 cursor-pointer"
+                        title={
+                          isOpen
+                            ? `Bấm để gấp lại mảnh "${pc.name}"`
+                            : `Bấm để mở đôi mảnh "${pc.name}" (tự giãn cách không đè mảnh khác)`
+                        }
+                      >
+                        {isOpen ? "✓ " : "+ "}
+                        {pc.name}
+                      </button>
+                      {isOpen && (
+                        <button
+                          type="button"
+                          onClick={() => flipPieceUnfoldSide(pc.pieceKey)}
+                          className="border-l border-amber-400/70 px-1.5 py-0.5 text-[9.5px] font-mono text-amber-900 hover:bg-amber-300/60 cursor-pointer"
+                          title="Đổi trục mở đối xứng Trái ⇄ Phải"
+                        >
+                          {side === "left" ? "⇄ Trái" : "⇄ Phải"}
+                        </button>
+                      )}
+                    </div>
+                  );
+                })}
+                {Object.keys(unfoldedPieces).length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setUnfoldedPieces({});
+                      setPendingStart(null);
+                      setHoverSnap(null);
+                      setZoom(1);
+                      setPan({ x: 0, y: 0 });
+                    }}
+                    className="ml-auto rounded border border-amber-300 bg-white px-2 py-0.5 text-[10px] font-semibold text-amber-900 hover:bg-amber-100 cursor-pointer"
+                  >
+                    Đóng hết
+                  </button>
+                )}
+              </div>
+            )}
 
             {/* Active Selected POM Measurement Context Strip */}
             {selectedRow && (
@@ -1107,30 +1256,16 @@ export function SpecAuditWorkspace() {
                 {activePieces.map((pc) => {
                   const cx = pc.bboxMm.minX + pc.bboxMm.width / 2;
                   const cy = pc.bboxMm.minY + pc.bboxMm.height / 2;
-                  const mirrorX = pc.bboxMm.minX;
+                  const labelSize = Math.max(
+                    11,
+                    Math.min(28, Math.min(viewBoxRect.w * 0.017, pc.bboxMm.width * 0.13))
+                  );
                   return (
                     <g key={pc.pieceKey}>
-                      {/* Optional Unfold Mirror Preview ghost across left fold axis */}
-                      {unfoldPreview && (
-                        <polygon
-                          points={polyToSvgPoints(
-                            pc.sewPolyMm.map((p) => ({
-                              x: 2 * mirrorX - p.x,
-                              y: p.y,
-                            }))
-                          )}
-                          fill="rgba(255,255,255,0.08)"
-                          stroke="#FDE68A"
-                          strokeWidth={1.4}
-                          strokeDasharray="6 4"
-                          vectorEffect="non-scaling-stroke"
-                        />
-                      )}
-
                       {/* Cut Line (outer dashed white like Gerber PDS) */}
                       <polygon
                         points={polyToSvgPoints(pc.cutPolyMm)}
-                        fill="rgba(255,255,255,0.06)"
+                        fill={pc.isUnfolded ? "rgba(254,243,199,0.12)" : "rgba(255,255,255,0.06)"}
                         stroke="#E2E8F0"
                         strokeWidth={1.2}
                         strokeDasharray="5 3"
@@ -1141,10 +1276,24 @@ export function SpecAuditWorkspace() {
                       <polygon
                         points={polyToSvgPoints(pc.sewPolyMm)}
                         fill="rgba(15,23,42,0.08)"
-                        stroke="#0F172A"
+                        stroke={pc.isUnfolded ? "#FEF08A" : "#0F172A"}
                         strokeWidth={1.7}
                         vectorEffect="non-scaling-stroke"
                       />
+
+                      {/* Dashed Center-Fold Symmetry Axis when this piece is unfolded */}
+                      {pc.foldAxisMm && (
+                        <line
+                          x1={pc.foldAxisMm.start.x}
+                          y1={pc.foldAxisMm.start.y}
+                          x2={pc.foldAxisMm.end.x}
+                          y2={pc.foldAxisMm.end.y}
+                          stroke="#FDE68A"
+                          strokeWidth={1.3}
+                          strokeDasharray="6 4"
+                          vectorEffect="non-scaling-stroke"
+                        />
+                      )}
 
                       {/* Internal lines */}
                       {pc.internalPolysMm.map((ip, ii) => (
@@ -1165,14 +1314,14 @@ export function SpecAuditWorkspace() {
                         y={cy}
                         textAnchor="middle"
                         dominantBaseline="middle"
-                        fontSize={Math.max(18, Math.min(34, viewBoxRect.w * 0.018))}
+                        fontSize={labelSize}
                         fontFamily="monospace"
                         fontWeight="700"
                         fill="#FFFFFF"
-                        fillOpacity={0.88}
+                        fillOpacity={0.9}
                         className="pointer-events-none"
                       >
-                        {pc.name}
+                        {pc.isUnfolded ? `${pc.name} (Mở đôi)` : pc.name}
                       </text>
                     </g>
                   );
@@ -1237,16 +1386,16 @@ export function SpecAuditWorkspace() {
                   );
                 })}
 
-                {/* Active Pending Tape Measure Preview Line */}
-                {pendingStart && hoverPt && (
+                {/* Active Pending Tape Measure Preview Line (with live magnetic snap & ortho indicator!) */}
+                {pendingStart && hoverSnap && (
                   <g className="pointer-events-none">
                     <line
                       x1={pendingStart.pt.x}
                       y1={pendingStart.pt.y}
-                      x2={hoverPt.x}
-                      y2={hoverPt.y}
-                      stroke="#38BDF8"
-                      strokeWidth={2}
+                      x2={hoverSnap.pt.x}
+                      y2={hoverSnap.pt.y}
+                      stroke={hoverSnap.orthoAxis ? "#34D399" : "#38BDF8"}
+                      strokeWidth={2.2}
                       strokeDasharray="5 3"
                       vectorEffect="non-scaling-stroke"
                     />
@@ -1259,6 +1408,40 @@ export function SpecAuditWorkspace() {
                       strokeWidth={1.5}
                       vectorEffect="non-scaling-stroke"
                     />
+                    <circle
+                      cx={hoverSnap.pt.x}
+                      cy={hoverSnap.pt.y}
+                      r={Math.max(5, viewBoxRect.w * 0.006)}
+                      fill={hoverSnap.orthoAxis ? "#34D399" : "#FACC15"}
+                      stroke="#0F172A"
+                      strokeWidth={1.4}
+                      vectorEffect="non-scaling-stroke"
+                    />
+                    <text
+                      x={(pendingStart.pt.x + hoverSnap.pt.x) / 2}
+                      y={(pendingStart.pt.y + hoverSnap.pt.y) / 2 - Math.max(10, viewBoxRect.w * 0.012)}
+                      textAnchor="middle"
+                      fontSize={Math.max(16, Math.min(28, viewBoxRect.w * 0.018))}
+                      fontFamily="monospace"
+                      fontWeight="800"
+                      fill={hoverSnap.orthoAxis ? "#A7F3D0" : "#E0F2FE"}
+                      stroke="#0F172A"
+                      strokeWidth={3.5}
+                      paintOrder="stroke"
+                    >
+                      {formatCmOrInch(
+                        Math.hypot(
+                          hoverSnap.pt.x - pendingStart.pt.x,
+                          hoverSnap.pt.y - pendingStart.pt.y
+                        ) / 10,
+                        displayUnit
+                      )}
+                      {hoverSnap.orthoAxis === "v"
+                        ? " ↕"
+                        : hoverSnap.orthoAxis === "h"
+                          ? " ↔"
+                          : ""}
+                    </text>
                   </g>
                 )}
               </svg>

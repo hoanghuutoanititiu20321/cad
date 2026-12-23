@@ -3,9 +3,18 @@ import type { Metadata } from "next";
 import { SpecAuditWorkspace } from "@/components/studio/SpecAuditWorkspace";
 
 export const metadata: Metadata = {
-  title: "Kiểm Rập QC Toàn Màn Hình (Pattern vs Spec Audit) — FormCAD",
+  title: "Kiểm Rập QC Toàn Màn Hình (Pattern vs Spec Audit)",
   description:
     "Đối chiếu rập .DXF với bảng thông số kỹ thuật Excel (.xlsx/.xls) không giới hạn số size (20+ size), hỗ trợ phân số Inch, rập gấp đôi ×2 và đo cộng nhiều chi tiết.",
+  alternates: {
+    canonical: "/audit",
+  },
+  openGraph: {
+    title: "Kiểm Rập QC Toàn Màn Hình — FormCAD",
+    description:
+      "Tải rập .DXF và bảng thông số Excel để chấm đo tự động hàng loạt toàn bộ size và xuất báo cáo QC.",
+    url: "https://formcad.vn/audit",
+  },
 };
 
 export default function AuditPage() {

@@ -21,9 +21,18 @@ import { TEMPLATE_CATALOG } from "@/templates/registry";
 import { cn } from "@/lib/utils";
 
 export const metadata: Metadata = {
-  title: "Thư viện phom mẫu & Gói dịch vụ — FormCAD",
+  title: "Thư viện phom mẫu & Gói dịch vụ",
   description:
-    "Khám phá thư viện mẫu rập tham số chuẩn công nghiệp và các gói quyền lợi thành viên FormCAD dành cho cá nhân, thợ rập chuyên nghiệp và xưởng may.",
+    "Khám phá thư viện mẫu rập tham số chuẩn công nghiệp (Chân váy xòe, Quần Jean Super Baggy, Áo khoác Bomber, Polo, Đồ bộ Knit & Kho Rập Gốc) cùng các gói quyền lợi thành viên FormCAD.",
+  alternates: {
+    canonical: "/templates",
+  },
+  openGraph: {
+    title: "Thư viện phom mẫu & Gói dịch vụ — FormCAD",
+    description:
+      "Chọn mẫu rập chuẩn công nghiệp, chỉnh thông số realtime và xuất DXF/PLT/PDF 1:1 tại formcad.vn.",
+    url: "https://formcad.vn/templates",
+  },
 };
 
 const SERVICE_TIERS = [

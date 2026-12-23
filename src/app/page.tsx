@@ -1,3 +1,4 @@
+import type { Metadata } from "next";
 import Link from "next/link";
 import {
   ArrowRight,
@@ -58,9 +59,65 @@ const CORE_PILLARS = [
   },
 ];
 
+export const metadata: Metadata = {
+  alternates: {
+    canonical: "/",
+  },
+};
+
+const STRUCTURED_DATA = {
+  "@context": "https://schema.org",
+  "@graph": [
+    {
+      "@type": "Organization",
+      "@id": "https://formcad.vn/#organization",
+      name: "FormCAD",
+      url: "https://formcad.vn",
+      logo: {
+        "@type": "ImageObject",
+        url: "https://formcad.vn/brand/formcad-avatar-512.png",
+        width: 512,
+        height: 512,
+      },
+      description:
+        "Nền tảng thiết kế rập may mặc tham số 2D/3D chuẩn công nghiệp, tương thích Gerber AccuMark, Optitex và CLO3D.",
+    },
+    {
+      "@type": "WebSite",
+      "@id": "https://formcad.vn/#website",
+      name: "FormCAD",
+      url: "https://formcad.vn",
+      inLanguage: "vi-VN",
+      publisher: { "@id": "https://formcad.vn/#organization" },
+    },
+    {
+      "@type": "SoftwareApplication",
+      name: "FormCAD — Thiết kế Rập May Mặc Tham Số 2D/3D",
+      applicationCategory: "DesignApplication",
+      operatingSystem: "Web",
+      url: "https://formcad.vn/studio",
+      image: "https://formcad.vn/brand/formcad-og-cover.png",
+      description:
+        "Phần mềm dựng rập tham số 2D/3D chuẩn xác 0.01mm trên trình duyệt: nhảy size lồng nhau, giác sơ đồ vải tự động, kiểm rập QC Excel/DXF và xuất AAMA DXF / HPGL PLT / PDF A0-A4 1:1.",
+      featureList: [
+        "Thiết kế rập tham số 2D/3D chuẩn xác 0.01mm",
+        "Nhảy size lồng nhau tự động chữ & số (S-XL, 2XS-6XL, 1T-14T)",
+        "Giác sơ đồ vải tự động theo đơn hàng PO",
+        "Kiểm rập QC đối chiếu DXF với bảng thông số Excel",
+        "Xuất file sản xuất AAMA DXF, HPGL PLT, PDF A0/A4 1:1 tương thích Gerber AccuMark, Optitex, CLO3D",
+      ],
+      publisher: { "@id": "https://formcad.vn/#organization" },
+    },
+  ],
+};
+
 export default function HomePage() {
   return (
     <div className="min-h-screen bg-white text-[#0F172A] flex flex-col">
+      <script
+        type="application/ld+json"
+        dangerouslySetInnerHTML={{ __html: JSON.stringify(STRUCTURED_DATA) }}
+      />
       {/* Top Navigation Bar */}
       <header className="sticky top-0 z-30 border-b border-[#E2E8F0] bg-white/90 backdrop-blur-md">
         <div className="mx-auto flex h-16 max-w-7xl items-center justify-between px-4 sm:px-6 lg:px-8">

@@ -3,8 +3,12 @@ import type { Metadata } from "next";
 import { LoginForm } from "@/components/auth/LoginForm";
 
 export const metadata: Metadata = {
-  title: "Đăng nhập — FormCAD",
+  title: "Đăng nhập",
   description: "Đăng nhập tài khoản FormCAD để sử dụng phòng thiết kế rập 2D/3D và thư viện Cloud.",
+  robots: {
+    index: false,
+    follow: false,
+  },
 };
 
 export default function LoginPage() {

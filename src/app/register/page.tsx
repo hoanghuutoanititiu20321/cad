@@ -3,8 +3,12 @@ import type { Metadata } from "next";
 import { RegisterForm } from "@/components/auth/RegisterForm";
 
 export const metadata: Metadata = {
-  title: "Đăng ký tài khoản — FormCAD",
+  title: "Đăng ký tài khoản",
   description: "Đăng ký tài khoản FormCAD miễn phí để thiết kế rập tham số 2D/3D và lưu trữ Cloud.",
+  robots: {
+    index: false,
+    follow: false,
+  },
 };
 
 export default function RegisterPage() {

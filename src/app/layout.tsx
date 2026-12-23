@@ -17,9 +17,44 @@ const jetbrainsMono = JetBrains_Mono({
 
 export const metadata: Metadata = {
   metadataBase: new URL("https://formcad.vn"),
-  title: "FormCAD — Nền tảng Thiết kế Rập May Mặc Tham Số 2D/3D (formcad.vn)",
+  applicationName: "FormCAD",
+  title: {
+    default: "FormCAD — Nền tảng Thiết kế Rập May Mặc Tham Số 2D/3D (formcad.vn)",
+    template: "%s | FormCAD",
+  },
   description:
-    "FormCAD — Nền tảng Parametric Garment Pattern CAD chuẩn xác đến 0.01mm: dựng rập thông số tức thì, nhảy size lồng nhau, giác sơ đồ vải và xuất DXF/PLT/PDF 1:1 tương thích Gerber AccuMark, Optitex, CLO3D.",
+    "FormCAD — Nền tảng Parametric Garment Pattern CAD chuẩn xác đến 0.01mm: dựng rập thông số tức thì, nhảy size lồng nhau, giác sơ đồ vải, kiểm rập QC và xuất DXF/PLT/PDF 1:1 tương thích Gerber AccuMark, Optitex, CLO3D.",
+  keywords: [
+    "FormCAD",
+    "thiết kế rập",
+    "phần mềm thiết kế rập online",
+    "dựng rập thông số",
+    "nhảy size tự động",
+    "giác sơ đồ vải",
+    "kiểm rập QC",
+    "xuất file DXF AAMA",
+    "Gerber AccuMark",
+    "Optitex",
+    "CLO3D",
+    "parametric garment CAD",
+  ],
+  authors: [{ name: "FormCAD", url: "https://formcad.vn" }],
+  creator: "FormCAD",
+  publisher: "FormCAD",
+  alternates: {
+    canonical: "/",
+  },
+  robots: {
+    index: true,
+    follow: true,
+    googleBot: {
+      index: true,
+      follow: true,
+      "max-video-preview": -1,
+      "max-image-preview": "large",
+      "max-snippet": -1,
+    },
+  },
   openGraph: {
     title: "FormCAD — Nền tảng Thiết kế Rập May Mặc Tham Số 2D/3D",
     description:
